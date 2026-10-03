@@ -740,13 +740,54 @@ export class PatientService implements OnModuleInit {
         );
       }
 
+      let conditionName: string | null = null;
+      if (dto.condition_id && dto.condition_id !== record.condition_id) {
+        const condition = await this.conditionMasterModel.findOne({
+          where: {
+            id: dto.condition_id,
+            is_active: true,
+            [Op.or]: [
+              { organization_id: null },
+              { organization_id: reqUser.org_id },
+            ],
+          },
+        });
+
+        if (!condition) {
+          throw new HttpException(
+            'Medical condition not found or not available for your organization.',
+            StatusCode.NOT_FOUND,
+          );
+        }
+
+        const existing = await this.patientConditionModel.findOne({
+          where: { patient_id: patientId, condition_id: dto.condition_id },
+        });
+
+        if (existing && existing.id !== record.id) {
+          throw new HttpException(
+            'This condition is already assigned to the patient.',
+            StatusCode.CONFLICT,
+          );
+        }
+
+        conditionName = condition.name;
+      }
+
       await record.update({
+        condition_id: dto.condition_id !== undefined ? dto.condition_id : record.condition_id,
         notes: dto.notes !== undefined ? dto.notes : record.notes,
       });
+
+      if (!conditionName) {
+        const cond = await this.conditionMasterModel.findByPk(record.condition_id);
+        conditionName = cond?.name || null;
+      }
 
       return {
         id: record.id,
         condition_id: record.condition_id,
+        condition_name: conditionName,
         notes: record.notes,
         updated_at: record.updated_at,
       };
