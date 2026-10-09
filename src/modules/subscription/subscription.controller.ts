@@ -3,7 +3,7 @@ import { SubscriptionService } from './subscription.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 
-@Controller('subscription')
+@Controller(['subscription', 'subscriptions'])
 export class SubscriptionController {
   constructor(private readonly subscriptionService: SubscriptionService) { }
 
@@ -24,9 +24,24 @@ export class SubscriptionController {
 
   @UseGuards(JwtAuthGuard)
   @Post('checkout')
-  async checkout(@Body() body: { plan_id: string }, @CurrentUser() user: any) {
+  async checkout(
+    @Body()
+    body: {
+      plan_id: string;
+      referral_code?: string;
+      use_credits?: boolean;
+    },
+    @CurrentUser() user: any,
+  ) {
     const organizationId = user.org_id;
-    return this.subscriptionService.checkout(organizationId, body.plan_id);
+    const userId = user.sub;
+    return this.subscriptionService.checkout({
+      organizationId,
+      userId,
+      planId: body.plan_id,
+      referralCode: body.referral_code,
+      useCredits: body.use_credits,
+    });
   }
 
   @UseGuards(JwtAuthGuard)

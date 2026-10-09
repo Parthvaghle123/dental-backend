@@ -22,6 +22,11 @@ import { User } from '../auth/entities/user.model';
 import Razorpay from 'razorpay';
 import crypto from 'crypto';
 import { EmailService } from '../notification/email.service';
+import { ReferralService } from '../referral/referral.service';
+import { ReferralCode, ReferralCodeStatus } from '../referral/entities/referral-code.model';
+import { ReferralRedemption, ReferralRedemptionStatus } from '../referral/entities/referral-redemption.model';
+import { CreditTransaction, CreditTransactionType, CreditTransactionStatus } from '../referral/entities/credit-transaction.model';
+import { REFERRAL_CONSTANTS } from '../referral/referral.constants';
 
 @Injectable()
 export class SubscriptionService implements OnModuleInit {
@@ -35,6 +40,13 @@ export class SubscriptionService implements OnModuleInit {
     @InjectModel(SubscriptionPayment)
     private readonly paymentModel: typeof SubscriptionPayment,
     @InjectModel(User) private readonly userModel: typeof User,
+    @InjectModel(ReferralCode)
+    private readonly referralCodeModel: typeof ReferralCode,
+    @InjectModel(ReferralRedemption)
+    private readonly redemptionModel: typeof ReferralRedemption,
+    @InjectModel(CreditTransaction)
+    private readonly transactionModel: typeof CreditTransaction,
+    private readonly referralService: ReferralService,
     private readonly emailService: EmailService,
   ) {
     if (process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET) {
@@ -254,11 +266,247 @@ export class SubscriptionService implements OnModuleInit {
     });
   }
 
-  async checkout(organizationId: string, planId: string) {
+  async checkout(paramsOrOrgId: any, maybePlanId?: string) {
+    let organizationId: string;
+    let userId: string | undefined;
+    let planId: string;
+    let referralCode: string | undefined;
+    let useCredits: boolean | undefined;
+
+    if (typeof paramsOrOrgId === 'object' && paramsOrOrgId !== null) {
+      organizationId = paramsOrOrgId.organizationId;
+      userId = paramsOrOrgId.userId;
+      planId = paramsOrOrgId.planId;
+      referralCode = paramsOrOrgId.referralCode;
+      useCredits = paramsOrOrgId.useCredits;
+    } else {
+      organizationId = paramsOrOrgId;
+      planId = maybePlanId!;
+    }
+
     const plan = await this.planModel.findByPk(planId);
     if (!plan) throw new NotFoundException('Plan not found');
 
-    // Create a pending subscription in our DB if it doesn't exist
+    const originalPrice = Number(plan.price_monthly);
+
+    // 1. Referral Code Processing (if provided)
+    let normalizedCode: string | null = null;
+    let redemption: ReferralRedemption | null = null;
+
+    if (referralCode && typeof referralCode === 'string' && referralCode.trim().length > 0) {
+      normalizedCode = referralCode.trim().toUpperCase();
+
+      const codeRecord = await this.referralCodeModel.findOne({
+        where: { code: normalizedCode },
+      });
+
+      if (!codeRecord) {
+        throw new NotFoundException('Invalid referral code.');
+      }
+
+      if (userId && codeRecord.user_id === userId) {
+        throw new ForbiddenException('You cannot use your own referral code.');
+      }
+
+      if (!codeRecord.is_active || codeRecord.status === ReferralCodeStatus.DISABLED) {
+        throw new ForbiddenException('This referral code is inactive.');
+      }
+
+      const existingCodeRedemption = await this.redemptionModel.findOne({
+        where: {
+          referral_code_id: codeRecord.id,
+          status: ReferralRedemptionStatus.COMPLETED,
+        },
+      });
+
+      if (
+        codeRecord.redeemed_count >= codeRecord.max_redemptions ||
+        codeRecord.status === ReferralCodeStatus.REDEEMED ||
+        existingCodeRedemption
+      ) {
+        throw new ForbiddenException('This referral code has already been used.');
+      }
+
+      if (userId) {
+
+        // Create or reuse pending redemption
+        redemption = await this.redemptionModel.findOne({
+          where: {
+            referral_code_id: codeRecord.id,
+            referee_user_id: userId,
+            status: ReferralRedemptionStatus.PENDING,
+          },
+        });
+
+        if (!redemption) {
+          redemption = await this.redemptionModel.create({
+            referral_code_id: codeRecord.id,
+            referral_code: normalizedCode,
+            referrer_user_id: codeRecord.user_id,
+            referee_user_id: userId,
+            reward_credits: REFERRAL_CONSTANTS.REFERRAL_REWARD_CREDITS,
+            status: ReferralRedemptionStatus.PENDING,
+            expires_at: new Date(
+              Date.now() +
+                REFERRAL_CONSTANTS.REFERRAL_RESERVATION_TIMEOUT_MINUTES * 60 * 1000,
+            ),
+          });
+        }
+      }
+    }
+
+    // 2. Credit Redemption Processing (if requested)
+    let creditsToRedeem = 0;
+    let creditDiscount = 0;
+    let finalPayableAmount = originalPrice;
+
+    if (useCredits && userId) {
+      const user = await this.userModel.findByPk(userId);
+      const availableCredits = Number(user?.referral_credit_balance) || 0;
+
+      if (availableCredits > 0) {
+        const maxDiscountRupees = Math.min(
+          availableCredits * REFERRAL_CONSTANTS.CREDIT_TO_RUPEE_RATE,
+          originalPrice,
+        );
+        creditsToRedeem = Math.floor(
+          maxDiscountRupees / REFERRAL_CONSTANTS.CREDIT_TO_RUPEE_RATE,
+        );
+        creditDiscount = creditsToRedeem * REFERRAL_CONSTANTS.CREDIT_TO_RUPEE_RATE;
+        finalPayableAmount = Math.max(0, originalPrice - creditDiscount);
+      }
+    }
+
+    // 3. Case A: 100% Paid by Credits (Zero payable to payment gateway)
+    if (finalPayableAmount === 0 && creditsToRedeem > 0 && userId) {
+      const t = await this.planModel.sequelize!.transaction();
+      try {
+        const user = await this.userModel.findByPk(userId, {
+          transaction: t,
+          lock: t.LOCK.UPDATE,
+        });
+
+        const currentBalance = Number(user?.referral_credit_balance) || 0;
+        if (currentBalance < creditsToRedeem) {
+          throw new ForbiddenException('Insufficient credit balance.');
+        }
+
+        const newBalance = currentBalance - creditsToRedeem;
+        if (user) {
+          user.referral_credit_balance = newBalance;
+          await user.save({ transaction: t });
+        }
+
+        // Create or find subscription
+        let subscription = await this.subscriptionModel.create(
+          {
+            organization_id: organizationId,
+            plan_id: planId,
+            status: SubscriptionStatus.ACTIVE,
+            start_date: new Date(),
+            end_date: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+          },
+          { transaction: t },
+        );
+
+        // Deactivate previous active subscriptions
+        await this.subscriptionModel.update(
+          { status: SubscriptionStatus.EXPIRED },
+          {
+            where: {
+              organization_id: organizationId,
+              status: SubscriptionStatus.ACTIVE,
+              id: { [Op.ne]: subscription.id },
+            },
+            transaction: t,
+          },
+        );
+
+        // Create payment record
+        const payment = await this.paymentModel.create(
+          {
+            subscription_id: subscription.id,
+            amount: 0,
+            original_amount: originalPrice,
+            credits_redeemed: creditsToRedeem,
+            credit_discount_amount: creditDiscount,
+            currency: 'INR',
+            status: PaymentStatus.SUCCESS,
+            paid_at: new Date(),
+            referral_code: normalizedCode || null,
+            referral_redemption_id: redemption ? redemption.id : null,
+          },
+          { transaction: t },
+        );
+
+        // Record credit deduction in ledger
+        await this.transactionModel.create(
+          {
+            user_id: userId,
+            type: CreditTransactionType.REDEMPTION,
+            amount: -creditsToRedeem,
+            balance_after: newBalance,
+            subscription_id: subscription.id,
+            payment_id: payment.id,
+            status: CreditTransactionStatus.SUCCESS,
+            description: `Redeemed ${creditsToRedeem} credits for 100% full subscription to ${plan.name}`,
+            idempotency_key: `zero_pay_${payment.id}`,
+          },
+          { transaction: t },
+        );
+
+        // Update organization users
+        await this.userModel.update(
+          {
+            plan: plan.name,
+            planStatus: 'ACTIVE',
+            planStartedAt: subscription.start_date,
+            planExpiresAt: subscription.end_date,
+            isTrial: false,
+          },
+          {
+            where: { organization_id: organizationId },
+            transaction: t,
+          },
+        );
+
+        // Reward referrer if applicable
+        if (redemption) {
+          await this.referralService.completeReferralReward({
+            redemptionId: redemption.id,
+            subscriptionId: subscription.id,
+            paymentId: payment.id,
+            transaction: t,
+          });
+        }
+
+        await t.commit();
+
+        // Send confirmation email
+        if (user && user.email) {
+          try {
+            await this.emailService.sendPlanPurchaseEmail(
+              user.email,
+              plan.name,
+            );
+          } catch (e) {
+            this.logger.error('Failed to send plan purchase email', e);
+          }
+        }
+
+        return {
+          success: true,
+          zeroPayment: true,
+          message: 'Subscription activated successfully using your referral credits!',
+          subscriptionId: subscription.id,
+        };
+      } catch (err) {
+        await t.rollback();
+        throw err;
+      }
+    }
+
+    // 4. Case B: Paid via Payment Gateway (Remaining amount > 0)
     let subscription = await this.subscriptionModel.findOne({
       where: {
         organization_id: organizationId,
@@ -280,28 +528,35 @@ export class SubscriptionService implements OnModuleInit {
     }
 
     try {
-      // For simple SaaS, we can just create an order for the monthly price
-      // If we wanted automated recurring, we'd use this.razorpay.subscriptions.create
       const options = {
-        amount: Math.round(plan.price_monthly * 100), // paisa
+        amount: Math.round(finalPayableAmount * 100), // paisa
         currency: 'INR',
         receipt: `rcpt_sub_${subscription.id.substring(0, 8)}`,
       };
 
       const order = await this.razorpay.orders.create(options);
 
-      // Create pending payment record
+      // Create pending payment record with credit details
       await this.paymentModel.create({
         subscription_id: subscription.id,
-        amount: plan.price_monthly,
+        amount: finalPayableAmount,
+        original_amount: originalPrice,
+        credits_redeemed: creditsToRedeem,
+        credit_discount_amount: creditDiscount,
         currency: 'INR',
         razorpay_order_id: order.id,
         status: PaymentStatus.PENDING,
+        referral_code: normalizedCode || null,
+        referral_redemption_id: redemption ? redemption.id : null,
       });
 
       return {
         orderId: order.id,
         amount: options.amount,
+        originalAmount: originalPrice,
+        creditDiscount: creditDiscount,
+        creditsRedeemed: creditsToRedeem,
+        finalPayableAmount: finalPayableAmount,
         currency: options.currency,
         keyId: process.env.RAZORPAY_KEY_ID,
         subscriptionId: subscription.id,
@@ -332,82 +587,169 @@ export class SubscriptionService implements OnModuleInit {
       throw new InternalServerErrorException('Invalid payment signature');
     }
 
-    const payment = await this.paymentModel.findOne({
-      where: { razorpay_order_id: payload.razorpay_order_id },
-    });
-    if (!payment) throw new NotFoundException('Payment record not found');
+    const t = await this.paymentModel.sequelize!.transaction();
 
-    payment.status = PaymentStatus.SUCCESS;
-    payment.razorpay_payment_id = payload.razorpay_payment_id;
-    payment.razorpay_signature = payload.razorpay_signature;
-    payment.paid_at = new Date();
-    await payment.save();
+    try {
+      const payment = await this.paymentModel.findOne({
+        where: { razorpay_order_id: payload.razorpay_order_id },
+        transaction: t,
+        lock: t.LOCK.UPDATE,
+      });
 
-    const subscription = await this.subscriptionModel.findByPk(
-      payment.subscription_id,
-    );
-    if (subscription) {
-      subscription.status = SubscriptionStatus.ACTIVE;
-      subscription.start_date = new Date();
-      // Set end date to 1 month from now
-      const endDate = new Date();
-      endDate.setMonth(endDate.getMonth() + 1);
-      subscription.end_date = endDate;
-      await subscription.save();
+      if (!payment) throw new NotFoundException('Payment record not found');
 
-      // Deactivate all other active subscriptions for this organization
-      await this.subscriptionModel.update(
-        { status: SubscriptionStatus.EXPIRED },
+      // Idempotency: If payment is already marked SUCCESS, return without double-crediting
+      if (payment.status === PaymentStatus.SUCCESS) {
+        await t.commit();
+        return {
+          success: true,
+          message: 'Payment already verified and subscription activated.',
+        };
+      }
+
+      payment.status = PaymentStatus.SUCCESS;
+      payment.razorpay_payment_id = payload.razorpay_payment_id;
+      payment.razorpay_signature = payload.razorpay_signature;
+      payment.paid_at = new Date();
+      await payment.save({ transaction: t });
+
+      const subscription = await this.subscriptionModel.findByPk(
+        payment.subscription_id,
         {
-          where: {
-            organization_id: subscription.organization_id,
-            status: SubscriptionStatus.ACTIVE,
-            id: { [Op.ne]: subscription.id },
-          },
+          transaction: t,
+          lock: t.LOCK.UPDATE,
         },
       );
 
-      // Find the plan to update the users
-      const plan = await this.planModel.findByPk(subscription.plan_id);
-      if (plan) {
-        // Update all users belonging to this organization to upgrade them
-        await this.userModel.update(
+      if (subscription) {
+        subscription.status = SubscriptionStatus.ACTIVE;
+        subscription.start_date = new Date();
+        const endDate = new Date();
+        endDate.setMonth(endDate.getMonth() + 1);
+        subscription.end_date = endDate;
+        await subscription.save({ transaction: t });
+
+        // Deactivate all other active subscriptions for this organization
+        await this.subscriptionModel.update(
+          { status: SubscriptionStatus.EXPIRED },
           {
-            plan: plan.name,
-            planStatus: 'ACTIVE',
-            planStartedAt: subscription.start_date,
-            planExpiresAt: subscription.end_date,
-            isTrial: false,
-          },
-          {
-            where: { organization_id: subscription.organization_id },
+            where: {
+              organization_id: subscription.organization_id,
+              status: SubscriptionStatus.ACTIVE,
+              id: { [Op.ne]: subscription.id },
+            },
+            transaction: t,
           },
         );
 
-        const adminUser = await this.userModel.findOne({
-          where: {
-            organization_id: subscription.organization_id,
-            role: 'OWNER',
-          },
+        // Find the plan to update the users
+        const plan = await this.planModel.findByPk(subscription.plan_id, {
+          transaction: t,
         });
 
-        if (adminUser && adminUser.email) {
-          try {
-            await this.emailService.sendPlanPurchaseEmail(
-              adminUser.email,
-              plan.name,
-            );
-          } catch (e) {
-            this.logger.error('Failed to send plan purchase email to admin', e);
+        if (plan) {
+          await this.userModel.update(
+            {
+              plan: plan.name,
+              planStatus: 'ACTIVE',
+              planStartedAt: subscription.start_date,
+              planExpiresAt: subscription.end_date,
+              isTrial: false,
+            },
+            {
+              where: { organization_id: subscription.organization_id },
+              transaction: t,
+            },
+          );
+        }
+
+        // Deduct redeemed credits if any from the paying owner user
+        if (Number(payment.credits_redeemed) > 0) {
+          const ownerUser = await this.userModel.findOne({
+            where: {
+              organization_id: subscription.organization_id,
+              role: 'OWNER',
+            },
+            transaction: t,
+            lock: t.LOCK.UPDATE,
+          });
+
+          if (ownerUser) {
+            const currentCredits = Number(ownerUser.referral_credit_balance) || 0;
+            const deduct = Math.min(currentCredits, Number(payment.credits_redeemed));
+            const newBalance = Math.max(0, currentCredits - deduct);
+            ownerUser.referral_credit_balance = newBalance;
+            await ownerUser.save({ transaction: t });
+
+            const idempotencyKey = `redeem_pay_${payment.id}`;
+            const existingLedger = await this.transactionModel.findOne({
+              where: { idempotency_key: idempotencyKey },
+              transaction: t,
+            });
+
+            if (!existingLedger) {
+              await this.transactionModel.create(
+                {
+                  user_id: ownerUser.id,
+                  type: CreditTransactionType.REDEMPTION,
+                  amount: -deduct,
+                  balance_after: newBalance,
+                  subscription_id: subscription.id,
+                  payment_id: payment.id,
+                  status: CreditTransactionStatus.SUCCESS,
+                  description: `Redeemed ${deduct} credits for ${plan?.name || 'Subscription'} purchase`,
+                  idempotency_key: idempotencyKey,
+                },
+                { transaction: t },
+              );
+            }
           }
         }
-      }
-    }
 
-    return {
-      success: true,
-      message: 'Payment verified and subscription activated.',
-    };
+        // Complete referral reward for the referrer if this purchase used a referral code
+        if (payment.referral_redemption_id) {
+          await this.referralService.completeReferralReward({
+            redemptionId: payment.referral_redemption_id,
+            subscriptionId: subscription.id,
+            paymentId: payment.id,
+            transaction: t,
+          });
+        }
+      }
+
+      await t.commit();
+
+      // Send email after commit
+      const adminUser = await this.userModel.findOne({
+        where: {
+          organization_id: subscription?.organization_id,
+          role: 'OWNER',
+        },
+      });
+
+      const plan = subscription
+        ? await this.planModel.findByPk(subscription.plan_id)
+        : null;
+
+      if (adminUser && adminUser.email && plan) {
+        try {
+          await this.emailService.sendPlanPurchaseEmail(
+            adminUser.email,
+            plan.name,
+          );
+        } catch (e) {
+          this.logger.error('Failed to send plan purchase email to admin', e);
+        }
+      }
+
+      return {
+        success: true,
+        message: 'Payment verified and subscription activated.',
+      };
+    } catch (err) {
+      await t.rollback();
+      throw err;
+    }
   }
 
   async getCurrentSubscription(organizationId: string, userId?: string) {

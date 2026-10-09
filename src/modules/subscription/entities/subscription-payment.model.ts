@@ -60,6 +60,28 @@ export class SubscriptionPayment extends Model {
   })
   status: PaymentStatus;
 
+  @AllowNull(false)
+  @Default(0)
+  @Column(DataType.DECIMAL(10, 2))
+  credits_redeemed: number;
+
+  @AllowNull(false)
+  @Default(0)
+  @Column(DataType.DECIMAL(10, 2))
+  credit_discount_amount: number;
+
+  @AllowNull(true)
+  @Column(DataType.DECIMAL(10, 2))
+  original_amount: number;
+
+  @AllowNull(true)
+  @Column(DataType.STRING(20))
+  referral_code: string;
+
+  @AllowNull(true)
+  @Column(DataType.UUID)
+  referral_redemption_id: string;
+
   @AllowNull(true)
   @Column(DataType.DATE)
   paid_at: Date;

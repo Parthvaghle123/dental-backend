@@ -22,6 +22,9 @@ import { PatientBranch } from '../modules/patient/entities/patient-branch.model'
 import { Holiday } from '../modules/holiday/entities/holiday.model';
 import { FestivalPosterSetting } from '../modules/festival-poster/entities/festival-poster-setting.model';
 import { FestivalPoster } from '../modules/festival-poster/entities/festival-poster.model';
+import { ReferralCode } from '../modules/referral/entities/referral-code.model';
+import { ReferralRedemption } from '../modules/referral/entities/referral-redemption.model';
+import { CreditTransaction } from '../modules/referral/entities/credit-transaction.model';
 
 @Module({
   imports: [
@@ -48,6 +51,9 @@ import { FestivalPoster } from '../modules/festival-poster/entities/festival-pos
       Holiday,
       FestivalPosterSetting,
       FestivalPoster,
+      ReferralCode,
+      ReferralRedemption,
+      CreditTransaction,
     ]),
   ],
   exports: [SequelizeModule],

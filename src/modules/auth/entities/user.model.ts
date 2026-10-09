@@ -214,6 +214,11 @@ export class User extends Model {
   @Column(DataType.BOOLEAN)
   isTrial: boolean;
 
+  @AllowNull(false)
+  @Default(0)
+  @Column(DataType.DECIMAL(10, 2))
+  referral_credit_balance: number;
+
   @HasMany(() => UserBranch)
   user_branches: UserBranch[];
 

@@ -29,6 +29,7 @@ import { AdminModule } from './modules/admin/admin.module';
 import { SupportModule } from './modules/support/support.module';
 import { HolidayModule } from './modules/holiday/holiday.module';
 import { FestivalPosterModule } from './modules/festival-poster/festival-poster.module';
+import { ReferralModule } from './modules/referral/referral.module';
 
 @Module({
   imports: [
@@ -55,6 +56,7 @@ import { FestivalPosterModule } from './modules/festival-poster/festival-poster.
     InternshipModule,
     ScheduleModule.forRoot(),
     SubscriptionModule,
+    ReferralModule,
     WebsiteModule,
     SupportModule,
     HolidayModule,

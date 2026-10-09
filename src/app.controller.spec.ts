@@ -15,8 +15,10 @@ describe('AppController', () => {
   });
 
   describe('root', () => {
-    it('should return "Hello World!"', () => {
-      expect(appController.getHello()).toBe('Hello World!');
+    it('should return health check response', () => {
+      const response = appController.getHello();
+      expect(response.success).toBe(true);
+      expect(response.message).toBe('Dental API is running');
     });
   });
 });
