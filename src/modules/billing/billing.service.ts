@@ -325,6 +325,33 @@ export class BillingService {
       const total = taxableAmount + gstAmount;
 
       return await this.sequelize.transaction(async (t) => {
+        // Fetch any existing payments made towards this invoice
+        const payments = await this.paymentModel.findAll({
+          where: { invoice_id: invoice.id },
+          transaction: t,
+        });
+        const totalPaid = payments.reduce(
+          (sum, p) => sum + Number(p.amount),
+          0,
+        );
+
+        let newPendingAmount = Math.max(0, total - totalPaid);
+        let newStatus: any = invoice.status;
+
+        if (newStatus !== InvoiceStatus.CANCELLED) {
+          if (totalPaid > 0 && newPendingAmount === 0) {
+            newStatus = InvoiceStatus.PAID;
+          } else if (totalPaid > 0 && newPendingAmount > 0) {
+            newStatus = InvoiceStatus.PARTIALLY_PAID;
+          } else if (totalPaid === 0) {
+            newStatus =
+              dto.status ||
+              (invoice.status === InvoiceStatus.DRAFT
+                ? InvoiceStatus.DRAFT
+                : InvoiceStatus.ISSUED);
+          }
+        }
+
         await invoice.update(
           {
             patient_id: patientId,
@@ -340,8 +367,12 @@ export class BillingService {
             gst_percentage: gstPercentage,
             gst_amount: gstAmount,
             total: total,
-            pending_amount: total, // DRAFT invoices have no payments yet
-            status: dto.status || invoice.status,
+            paid_amount: totalPaid,
+            pending_amount: newPendingAmount,
+            status:
+              dto.status && dto.status === InvoiceStatus.CANCELLED
+                ? InvoiceStatus.CANCELLED
+                : newStatus,
             notes: notes || null,
           },
           { transaction: t },
