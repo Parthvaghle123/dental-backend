@@ -45,9 +45,17 @@ export class StaffService {
   ) {
     try {
       const orgId = reqUser.org_id;
-      const branchFilter = filters.branch_id
-        ? [filters.branch_id]
-        : reqUser.branch_ids;
+      let branchFilter: string[] | null = null;
+
+      if (reqUser.role === Role.BRANCH_ADMIN) {
+        if (filters.branch_id && reqUser.branch_ids.includes(filters.branch_id)) {
+          branchFilter = [filters.branch_id];
+        } else {
+          branchFilter = reqUser.branch_ids;
+        }
+      } else if (filters.branch_id) {
+        branchFilter = [filters.branch_id];
+      }
 
       const page = parseInt(filters.page || '1', 10);
       const limit = parseInt(filters.limit || '10', 10);
@@ -131,22 +139,17 @@ export class StaffService {
         order: [['created_at', 'DESC']],
       };
 
-      if (
-        (reqUser.role === Role.OWNER ||
-          filters.role === Role.DOCTOR ||
-          !branchFilter ||
-          branchFilter.length === 0) &&
-        !filters.branch_id
-      ) {
-        queryOptions.include = [{ model: UserBranch, include: [Branch] }];
-      } else {
+      if (branchFilter && branchFilter.length > 0) {
         queryOptions.include = [
           {
             model: UserBranch,
-            where: { branch_id: branchFilter },
+            where: { branch_id: { [Op.in]: branchFilter } },
+            required: true,
             include: [Branch],
           },
         ];
+      } else {
+        queryOptions.include = [{ model: UserBranch, include: [Branch] }];
       }
 
       const { rows, count } =

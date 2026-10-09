@@ -31,6 +31,12 @@ export class AdminController {
     return { success: true, data };
   }
 
+  @Get('users/:id')
+  async getUserById(@Param('id') userId: string) {
+    const data = await this.adminService.getUserById(userId);
+    return { success: true, data };
+  }
+
   @Put('users/:id/status')
   async toggleUserStatus(
     @Param('id') userId: string,

@@ -77,7 +77,7 @@ export class StaffController {
 
   @Get(':id')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.OWNER, Role.BRANCH_ADMIN)
+  @Roles(Role.MAIN_ADMIN, Role.OWNER, Role.BRANCH_ADMIN)
   async getStaffById(@Param('id') staffId: string, @CurrentUser() user: any) {
     const data = await this.staffService.getStaffById(user, staffId);
     return { message: 'Staff details fetched.', data };
@@ -109,7 +109,7 @@ export class StaffController {
 
   @Get(':id/branches')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.OWNER, Role.BRANCH_ADMIN)
+  @Roles(Role.MAIN_ADMIN, Role.OWNER, Role.BRANCH_ADMIN)
   async getStaffBranches(
     @Param('id') staffId: string,
     @CurrentUser() user: any,

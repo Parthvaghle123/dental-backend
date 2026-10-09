@@ -36,6 +36,12 @@ import { NotificationLog } from '../notification/entities/notification-log.model
 import { ExpenseCategory } from '../finance/entities/expense-category.model';
 import { ProcedureCatalog } from '../catalog/entities/procedure-catalog.model';
 import { MedicalConditionMaster } from '../patient/entities/medical-condition-master.model';
+import { ReferralCode } from '../referral/entities/referral-code.model';
+import { CreditTransaction } from '../referral/entities/credit-transaction.model';
+import { ReferralRedemption } from '../referral/entities/referral-redemption.model';
+import { PatientBranch } from '../patient/entities/patient-branch.model';
+import { Holiday } from '../holiday/entities/holiday.model';
+import { FestivalPosterSetting } from '../festival-poster/entities/festival-poster-setting.model';
 
 @Module({
   imports: [
@@ -74,6 +80,12 @@ import { MedicalConditionMaster } from '../patient/entities/medical-condition-ma
       ExpenseCategory,
       ProcedureCatalog,
       MedicalConditionMaster,
+      ReferralCode,
+      CreditTransaction,
+      ReferralRedemption,
+      PatientBranch,
+      Holiday,
+      FestivalPosterSetting,
     ]),
   ],
   controllers: [AdminController],

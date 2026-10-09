@@ -190,6 +190,9 @@ export class DoctorService {
       if (shift) {
         whereClause.shift = shift.toUpperCase();
       }
+      if (reqUser.role === Role.BRANCH_ADMIN) {
+        whereClause.branch_id = { [Op.in]: reqUser.branch_ids };
+      }
 
       const schedules = await this.scheduleModel.findAll({
         where: whereClause,
@@ -400,8 +403,13 @@ export class DoctorService {
     try {
       await this.verifyDoctorAccess(reqUser, doctorId);
 
+      const whereClause: any = { doctor_id: doctorId };
+      if (reqUser.role === Role.BRANCH_ADMIN) {
+        whereClause.branch_id = { [Op.in]: reqUser.branch_ids };
+      }
+
       const leaves = await this.leaveModel.findAll({
-        where: { doctor_id: doctorId },
+        where: whereClause,
         order: [['start_date', 'ASC']],
       });
 

@@ -46,6 +46,12 @@ import { NotificationLog } from '../notification/entities/notification-log.model
 import { ExpenseCategory } from '../finance/entities/expense-category.model';
 import { ProcedureCatalog } from '../catalog/entities/procedure-catalog.model';
 import { MedicalConditionMaster } from '../patient/entities/medical-condition-master.model';
+import { ReferralCode } from '../referral/entities/referral-code.model';
+import { CreditTransaction } from '../referral/entities/credit-transaction.model';
+import { ReferralRedemption } from '../referral/entities/referral-redemption.model';
+import { PatientBranch } from '../patient/entities/patient-branch.model';
+import { Holiday } from '../holiday/entities/holiday.model';
+import { FestivalPosterSetting } from '../festival-poster/entities/festival-poster-setting.model';
 
 @Injectable()
 export class AdminService {
@@ -90,6 +96,47 @@ export class AdminService {
       this.logger.error('[getAllUsers] Error:', error);
       throw new HttpException(
         'Failed to fetch users.',
+        StatusCode.INTERNAL_SERVER_ERROR,
+      );
+    }
+  }
+
+  async getUserById(userId: string) {
+    try {
+      const user = await this.userModel.findByPk(userId, {
+        include: [
+          { model: Organization },
+          {
+            model: UserBranch,
+            include: [{ model: Branch }],
+          },
+        ],
+      });
+      if (!user) {
+        throw new HttpException('User not found.', StatusCode.NOT_FOUND);
+      }
+
+      const existingTables = await this.sequelize
+        .getQueryInterface()
+        .showAllTables();
+
+      let doctorProfile: any = null;
+      if (existingTables.includes('doctor_profiles')) {
+        doctorProfile = await DoctorProfile.findOne({
+          where: { user_id: userId },
+        });
+      }
+
+      const userData: any = user.toJSON();
+      if (doctorProfile) {
+        userData.doctor_profile = doctorProfile;
+      }
+      return userData;
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      this.logger.error('[getUserById] Error:', error);
+      throw new HttpException(
+        'Failed to fetch user details.',
         StatusCode.INTERNAL_SERVER_ERROR,
       );
     }
@@ -157,18 +204,22 @@ export class AdminService {
         .getQueryInterface()
         .showAllTables();
       const safeDestroy = async (model: any, options: any) => {
-        // tableName can be on the class itself or on the prototype/instance
-        const tableName = model.tableName ?? model.getTableName?.() ?? null;
-        if (!tableName) {
-          this.logger.warn(
-            `safeDestroy: could not resolve tableName for model`,
-          );
-          return;
-        }
-        if (existingTables.includes(tableName)) {
-          await model.destroy(options);
-        } else {
-          this.logger.warn(`Skipping destroy for missing table: ${tableName}`);
+        try {
+          // tableName can be on the class itself or on the prototype/instance
+          const tableName = model.tableName ?? model.getTableName?.() ?? null;
+          if (!tableName) {
+            this.logger.warn(
+              `safeDestroy: could not resolve tableName for model`,
+            );
+            return;
+          }
+          if (existingTables.includes(tableName)) {
+            await model.destroy(options);
+          } else {
+            this.logger.warn(`Skipping destroy for missing table: ${tableName}`);
+          }
+        } catch (err: any) {
+          this.logger.warn(`safeDestroy caught non-fatal error: ${err.message}`);
         }
       };
 
@@ -252,6 +303,57 @@ export class AdminService {
 
           // Delete dependent tables in order to resolve foreign keys:
 
+          // - Referral redemptions & transactions & codes
+          if (orgUserIds.length > 0 || subscriptionIds.length > 0) {
+            const redemptionsWhere: any = {};
+            if (orgUserIds.length > 0 && subscriptionIds.length > 0) {
+              redemptionsWhere[Op.or] = [
+                { referrer_user_id: { [Op.in]: orgUserIds } },
+                { referee_user_id: { [Op.in]: orgUserIds } },
+                { subscription_id: { [Op.in]: subscriptionIds } },
+              ];
+            } else if (orgUserIds.length > 0) {
+              redemptionsWhere[Op.or] = [
+                { referrer_user_id: { [Op.in]: orgUserIds } },
+                { referee_user_id: { [Op.in]: orgUserIds } },
+              ];
+            } else if (subscriptionIds.length > 0) {
+              redemptionsWhere.subscription_id = { [Op.in]: subscriptionIds };
+            }
+
+            const redemptions = await ReferralRedemption.findAll({
+              where: redemptionsWhere,
+              transaction,
+            });
+            const redemptionIds = redemptions.map((r) => r.id);
+
+            const creditTransOrClauses: any[] = [];
+            if (orgUserIds.length > 0) creditTransOrClauses.push({ user_id: { [Op.in]: orgUserIds } });
+            if (redemptionIds.length > 0) creditTransOrClauses.push({ referral_redemption_id: { [Op.in]: redemptionIds } });
+            if (subscriptionIds.length > 0) creditTransOrClauses.push({ subscription_id: { [Op.in]: subscriptionIds } });
+            
+            if (creditTransOrClauses.length > 0) {
+              await safeDestroy(CreditTransaction, {
+                where: { [Op.or]: creditTransOrClauses },
+                transaction,
+              });
+            }
+
+            if (redemptionIds.length > 0) {
+              await safeDestroy(ReferralRedemption, {
+                where: { id: { [Op.in]: redemptionIds } },
+                transaction,
+              });
+            }
+
+            if (orgUserIds.length > 0) {
+              await safeDestroy(ReferralCode, {
+                where: { user_id: { [Op.in]: orgUserIds } },
+                transaction,
+              });
+            }
+          }
+
           // - Subscription payments
           if (subscriptionIds.length > 0) {
             await safeDestroy(SubscriptionPayment, {
@@ -283,6 +385,20 @@ export class AdminService {
             where: { organization_id: orgId },
             transaction,
           });
+
+          // - Festival poster settings
+          await safeDestroy(FestivalPosterSetting, {
+            where: { organization_id: orgId },
+            transaction,
+          });
+
+          // - Holidays
+          if (branchIds.length > 0) {
+            await safeDestroy(Holiday, {
+              where: { branch_id: { [Op.in]: branchIds } },
+              transaction,
+            });
+          }
 
           // - Procedure catalogs
           await safeDestroy(ProcedureCatalog, {
@@ -368,6 +484,17 @@ export class AdminService {
             transaction,
           });
 
+          // - Patient branches
+          if (patientIds.length > 0 || branchIds.length > 0) {
+            const pbOrClauses: any[] = [];
+            if (patientIds.length > 0) pbOrClauses.push({ patient_id: { [Op.in]: patientIds } });
+            if (branchIds.length > 0) pbOrClauses.push({ branch_id: { [Op.in]: branchIds } });
+            await safeDestroy(PatientBranch, {
+              where: { [Op.or]: pbOrClauses },
+              transaction,
+            });
+          }
+
           // - Patient medical conditions
           if (patientIds.length > 0) {
             await safeDestroy(PatientMedicalCondition, {
@@ -409,13 +536,16 @@ export class AdminService {
           });
 
           // - Doctor leaves and schedules
-          if (branchIds.length > 0) {
+          if (branchIds.length > 0 || orgUserIds.length > 0) {
+            const leaveOr: any[] = [];
+            if (branchIds.length > 0) leaveOr.push({ branch_id: { [Op.in]: branchIds } });
+            if (orgUserIds.length > 0) leaveOr.push({ doctor_id: { [Op.in]: orgUserIds } });
             await safeDestroy(DoctorLeave, {
-              where: { branch_id: { [Op.in]: branchIds } },
+              where: { [Op.or]: leaveOr },
               transaction,
             });
             await safeDestroy(DoctorSchedule, {
-              where: { branch_id: { [Op.in]: branchIds } },
+              where: { [Op.or]: leaveOr },
               transaction,
             });
           }
@@ -469,41 +599,69 @@ export class AdminService {
           });
         } else {
           // If not an OWNER, delete only records belonging to this specific user:
-          const userId = user.id;
+          const targetUserId = user.id;
+
+          // Referral data
+          const userRedemptions = await ReferralRedemption.findAll({
+            where: { [Op.or]: [{ referrer_user_id: targetUserId }, { referee_user_id: targetUserId }] },
+            transaction,
+          });
+          const userRedemptionIds = userRedemptions.map((r) => r.id);
+
+          const creditWhere: any = { [Op.or]: [{ user_id: targetUserId }] };
+          if (userRedemptionIds.length > 0) {
+            creditWhere[Op.or].push({ referral_redemption_id: { [Op.in]: userRedemptionIds } });
+          }
+          await safeDestroy(CreditTransaction, {
+            where: creditWhere,
+            transaction,
+          });
+
+          if (userRedemptionIds.length > 0) {
+            await safeDestroy(ReferralRedemption, {
+              where: { id: { [Op.in]: userRedemptionIds } },
+              transaction,
+            });
+          }
+
+          await safeDestroy(ReferralCode, {
+            where: { user_id: targetUserId },
+            transaction,
+          });
 
           // 1. Support tickets
           await safeDestroy(SupportTicket, {
-            where: { user_id: userId },
+            where: { user_id: targetUserId },
             transaction,
           });
 
           // 2. Refresh tokens & User branches
           await safeDestroy(this.refreshTokenModel, {
-            where: { user_id: userId },
+            where: { user_id: targetUserId },
             transaction,
           });
           await safeDestroy(this.userBranchModel, {
-            where: { user_id: userId },
+            where: { user_id: targetUserId },
             transaction,
           });
 
           // 3. Doctor profiles, leaves, schedules
           await safeDestroy(DoctorProfile, {
-            where: { user_id: userId },
+            where: { user_id: targetUserId },
             transaction,
           });
           await safeDestroy(DoctorLeave, {
-            where: { [Op.or]: [{ doctor_id: userId }, { created_by: userId }] },
+            where: { [Op.or]: [{ doctor_id: targetUserId }, { created_by: targetUserId }] },
             transaction,
           });
           await safeDestroy(DoctorSchedule, {
-            where: { doctor_id: userId },
+            where: { doctor_id: targetUserId },
             transaction,
           });
 
           // 4. Appointments & History
           const userAppointments = await this.appointmentModel.findAll({
-            where: { [Op.or]: [{ doctor_id: userId }, { created_by: userId }] },
+            where: { [Op.or]: [{ doctor_id: targetUserId }, { created_by: targetUserId }] },
             transaction,
           });
           const userAppointmentIds = userAppointments.map((app) => app.id);
@@ -520,12 +678,12 @@ export class AdminService {
           // Set status history changed_by = null
           await AppointmentStatusHistory.update(
             { changed_by: null },
-            { where: { changed_by: userId }, transaction },
+            { where: { changed_by: targetUserId }, transaction },
           );
 
           // 5. Prescriptions
           const userPrescriptions = await Prescription.findAll({
-            where: { doctor_id: userId },
+            where: { doctor_id: targetUserId },
             transaction,
           });
           const userPrescriptionIds = userPrescriptions.map((pr) => pr.id);
@@ -542,7 +700,7 @@ export class AdminService {
 
           // 6. Consultations & Documents & Dental Chart
           const userConsultations = await this.consultationModel.findAll({
-            where: { doctor_id: userId },
+            where: { doctor_id: targetUserId },
             transaction,
           });
           const userConsultationIds = userConsultations.map((c) => c.id);
@@ -558,12 +716,12 @@ export class AdminService {
           }
           await ConsultationDocument.update(
             { uploaded_by: null },
-            { where: { uploaded_by: userId }, transaction },
+            { where: { uploaded_by: targetUserId }, transaction },
           );
 
           // 7. Treatment plans
           const userTreatmentPlans = await this.treatmentPlanModel.findAll({
-            where: { created_by: userId },
+            where: { created_by: targetUserId },
             transaction,
           });
           const userTreatmentPlanIds = userTreatmentPlans.map((tp) => tp.id);
@@ -579,12 +737,12 @@ export class AdminService {
           }
           await TreatmentPlanPhase.update(
             { completed_by: null },
-            { where: { completed_by: userId }, transaction },
+            { where: { completed_by: targetUserId }, transaction },
           );
 
           // 8. Invoices, Payments, Expenses
           const userInvoices = await this.invoiceModel.findAll({
-            where: { created_by: userId },
+            where: { created_by: targetUserId },
             transaction,
           });
           const userInvoiceIds = userInvoices.map((inv) => inv.id);
@@ -600,31 +758,30 @@ export class AdminService {
           }
           await this.paymentModel.update(
             { received_by: null },
-            { where: { received_by: userId }, transaction },
+            { where: { received_by: targetUserId }, transaction },
           );
           await safeDestroy(this.expenseModel, {
-            where: { created_by: userId },
+            where: { created_by: targetUserId },
             transaction,
           });
 
           // 9. PatientMedicalCondition
           await PatientMedicalCondition.update(
             { recorded_by: null },
-            { where: { recorded_by: userId }, transaction },
+            { where: { recorded_by: targetUserId }, transaction },
           );
 
           // 10. Patients created/referred
           await Patient.update(
             { created_by: null },
-            { where: { created_by: userId }, transaction },
+            { where: { created_by: targetUserId }, transaction },
           );
           await Patient.update(
             { referred_by_id: null },
-            { where: { referred_by_id: userId }, transaction },
+            { where: { referred_by_id: targetUserId }, transaction },
           );
 
           // 11. Delete the user
-          // Destroy the user instance directly (not via safeDestroy which needs a class)
           await user.destroy({ transaction });
         }
       });
