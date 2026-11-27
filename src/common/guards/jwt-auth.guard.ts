@@ -2,6 +2,18 @@ import { Injectable, HttpException, ExecutionContext } from '@nestjs/common';
 import { StatusCode } from '../enums/status-code.enum';
 import { AuthGuard } from '@nestjs/passport';
 
+interface AuthenticatedUser {
+  role?: string;
+  planStatus?: string;
+  planExpiresAt?: string | number | Date | null;
+}
+
+interface AuthenticatedRequest {
+  user?: AuthenticatedUser;
+  path: string;
+  method: string;
+}
+
 @Injectable()
 export class JwtAuthGuard extends AuthGuard('jwt') {
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -10,12 +22,16 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
       return false;
     }
 
-    const request = context.switchToHttp().getRequest();
+    const request = context.switchToHttp().getRequest<AuthenticatedRequest>();
     const user = request.user;
     const path = request.path;
     const method = request.method;
 
     if (user) {
+      if (user.role && user.role.toUpperCase() === 'MAIN_ADMIN') {
+        return true;
+      }
+
       // Clean path to remove leading/trailing slashes and global prefix
       const cleanPath = path.replace(/^\/api\/v1/, '').replace(/\/$/, '');
 
@@ -48,36 +64,32 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
         }
       }
 
-      if (user.role && user.role.toUpperCase() === 'MAIN_ADMIN') {
-        return true;
-      } else {
-        // Non-MAIN_ADMIN users are BLOCKED from accessing admin-only routes:
-        const isAdminOnlyRoute =
-          cleanPath.startsWith('/admin/users') ||
-          cleanPath.startsWith('/admin/plans') ||
-          cleanPath.startsWith('/admin/dashboard') ||
-          cleanPath.startsWith('/admin/dashboard-stats');
+      // Non-MAIN_ADMIN users are BLOCKED from accessing admin-only routes:
+      const isAdminOnlyRoute =
+        cleanPath.startsWith('/admin/users') ||
+        cleanPath.startsWith('/admin/plans') ||
+        cleanPath.startsWith('/admin/dashboard') ||
+        cleanPath.startsWith('/admin/dashboard-stats');
 
-        if (isAdminOnlyRoute) {
-          throw new HttpException(
-            'Access denied. You do not have permission to access the Admin Panel.',
-            StatusCode.FORBIDDEN,
-          );
-        }
+      if (isAdminOnlyRoute) {
+        throw new HttpException(
+          'Access denied. You do not have permission to access the Admin Panel.',
+          StatusCode.FORBIDDEN,
+        );
       }
     }
 
     return true;
   }
 
-  handleRequest(err, user, info) {
+  handleRequest<TUser = AuthenticatedUser>(err: unknown, user: TUser): TUser {
     if (err || !user) {
-      throw (
-        err ||
-        new HttpException(
-          'Unauthorized access. Please login.',
-          StatusCode.UNAUTHORIZED,
-        )
+      if (err instanceof Error) {
+        throw err;
+      }
+      throw new HttpException(
+        'Unauthorized access. Please login.',
+        StatusCode.UNAUTHORIZED,
       );
     }
     return user;

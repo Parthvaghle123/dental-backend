@@ -812,6 +812,13 @@ export class SubscriptionService implements OnModuleInit {
     currentCount: number,
     userId?: string,
   ) {
+    if (userId) {
+      const user = await this.userModel.findByPk(userId);
+      if (user && user.role && user.role.toUpperCase() === 'MAIN_ADMIN') {
+        return true;
+      }
+    }
+
     const subscription = await this.getCurrentSubscription(
       organizationId,
       userId,

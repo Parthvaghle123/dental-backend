@@ -438,8 +438,11 @@ export class AuthService implements OnModuleInit {
         otp_attempts: 0,
       });
 
-      // Detect first login and assign Ultra Pro trial if no plan is set yet
-      if (!user.plan) {
+      const isMainAdmin =
+        !!(user.role && user.role.toUpperCase() === 'MAIN_ADMIN');
+
+      // Detect first login and assign Ultra Pro trial if no plan is set yet (not for MAIN_ADMIN)
+      if (!isMainAdmin && !user.plan) {
         const existingSub = await this.subscriptionModel.findOne({
           where: {
             organization_id: user.organization_id,
@@ -493,13 +496,14 @@ export class AuthService implements OnModuleInit {
         userAgent,
       );
 
-      const isExpired =
-        user.planStatus === 'EXPIRED' ||
-        !!(
-          user.planExpiresAt &&
-          !isNaN(new Date(user.planExpiresAt).getTime()) &&
-          new Date() > new Date(user.planExpiresAt)
-        );
+      const isExpired = isMainAdmin
+        ? false
+        : user.planStatus === 'EXPIRED' ||
+          !!(
+            user.planExpiresAt &&
+            !isNaN(new Date(user.planExpiresAt).getTime()) &&
+            new Date() > new Date(user.planExpiresAt)
+          );
 
       let allowedFeatures: string[] = [];
       if (user.plan) {
@@ -530,7 +534,11 @@ export class AuthService implements OnModuleInit {
           org_id: user.organization_id,
           branch_ids: branchIds,
           plan: user.plan,
-          planStatus: isExpired ? 'EXPIRED' : user.planStatus,
+          planStatus: isMainAdmin
+            ? 'ACTIVE'
+            : isExpired
+              ? 'EXPIRED'
+              : user.planStatus,
           isTrial: user.isTrial,
           planStartedAt: user.planStartedAt,
           planExpiresAt: user.planExpiresAt,
@@ -1114,13 +1122,16 @@ export class AuthService implements OnModuleInit {
         }
       }
 
-      const isExpired =
-        user.planStatus === 'EXPIRED' ||
-        !!(
-          user.planExpiresAt &&
-          !isNaN(new Date(user.planExpiresAt).getTime()) &&
-          new Date() > new Date(user.planExpiresAt)
-        );
+      const isMainAdmin =
+        !!(user.role && user.role.toUpperCase() === 'MAIN_ADMIN');
+      const isExpired = isMainAdmin
+        ? false
+        : user.planStatus === 'EXPIRED' ||
+          !!(
+            user.planExpiresAt &&
+            !isNaN(new Date(user.planExpiresAt).getTime()) &&
+            new Date() > new Date(user.planExpiresAt)
+          );
 
       let allowedFeatures: string[] = [];
       if (user.plan) {
@@ -1150,7 +1161,11 @@ export class AuthService implements OnModuleInit {
         org_name: user.organization ? user.organization.name : 'System Admin',
         branches,
         plan: user.plan,
-        planStatus: isExpired ? 'EXPIRED' : user.planStatus,
+        planStatus: isMainAdmin
+          ? 'ACTIVE'
+          : isExpired
+            ? 'EXPIRED'
+            : user.planStatus,
         isTrial: user.isTrial,
         planStartedAt: user.planStartedAt,
         planExpiresAt: user.planExpiresAt,
