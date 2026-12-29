@@ -26,6 +26,7 @@ import { Appointment } from '../appointment/entities/appointment.model';
 import { AppointmentStatusHistory } from '../appointment/entities/appointment-status-history.model';
 import { Prescription } from '../prescription/entities/prescription.model';
 import { PrescriptionMedicine } from '../prescription/entities/prescription-medicine.model';
+import { ProcedureInstructionService } from '../catalog/procedure-instruction.service';
 import { PrescriptionService } from '../prescription/prescription.service';
 import { Op } from 'sequelize';
 
@@ -57,6 +58,7 @@ export class TreatmentService {
     private doctorProfileModel: typeof DoctorProfile,
     private sequelize: Sequelize,
     private prescriptionService: PrescriptionService,
+    private instructionService: ProcedureInstructionService,
   ) {}
 
   async createTreatmentPlan(user: any, dto: CreateTreatmentPlanDto) {
@@ -321,12 +323,18 @@ export class TreatmentService {
 
       const consultation_doctor = consultation?.doctor || null;
 
+      const instructions = await this.instructionService.getPointsByProcedure(
+        user.org_id,
+        phasesData.map((p) => p.procedure_id).filter(Boolean),
+      );
+
       const phases = phasesData.map((p) => ({
         id: p.id,
         phase_number: p.phase_number,
         title: p.title,
         procedure_id: p.procedure_id,
         procedure_name: p.procedure?.name ?? null,
+        instructions: instructions.get(p.procedure_id) ?? [],
         tooth_numbers: p.tooth_numbers,
         quantity: p.quantity,
         cost: p.cost,

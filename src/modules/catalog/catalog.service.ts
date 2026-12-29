@@ -6,6 +6,7 @@ import { ProcedureCatalog } from './entities/procedure-catalog.model';
 import { CreateCatalogDto } from './dto/create-catalog.dto';
 import { UpdateCatalogDto } from './dto/update-catalog.dto';
 import { UpdateCatalogStatusDto } from './dto/update-catalog-status.dto';
+import { ProcedureInstructionService } from './procedure-instruction.service';
 import { Op } from 'sequelize';
 
 @Injectable()
@@ -15,6 +16,7 @@ export class CatalogService {
   constructor(
     @InjectModel(ProcedureCatalog)
     private catalogModel: typeof ProcedureCatalog,
+    private instructionService: ProcedureInstructionService,
   ) {}
 
   async getCatalog(
@@ -57,6 +59,11 @@ export class CatalogService {
 
       const totalPages = Math.ceil(count / limit);
 
+      const instructions = await this.instructionService.getPointsByProcedure(
+        reqUser.org_id,
+        rows.map((item) => item.id),
+      );
+
       const records = rows.map((item) => ({
         id: item.id,
         name: item.name,
@@ -64,6 +71,7 @@ export class CatalogService {
         duration_minutes: item.duration_minutes,
         is_active: item.is_active,
         is_deleted: item.is_deleted,
+        instructions: instructions.get(item.id) ?? [],
         created_at: item.created_at,
       }));
 

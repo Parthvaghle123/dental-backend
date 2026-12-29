@@ -12,11 +12,13 @@ import { ProcedureCatalog } from '../catalog/entities/procedure-catalog.model';
 import { User } from '../auth/entities/user.model';
 import { Invoice } from '../billing/entities/invoice.model';
 import { InvoiceLineItem } from '../billing/entities/invoice-line-item.model';
+import { CatalogModule } from '../catalog/catalog.module';
 import { PrescriptionModule } from '../prescription/prescription.module';
 import { DoctorProfile } from '../doctor/entities/doctor-profile.model';
 
 @Module({
   imports: [
+    CatalogModule,
     PrescriptionModule,
     SequelizeModule.forFeature([
       TreatmentPlan,
