@@ -1,7 +1,7 @@
 import { Injectable, HttpException, Logger } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
 import { Sequelize } from 'sequelize-typescript';
-import { Op } from 'sequelize';
+import { Op, Transaction } from 'sequelize';
 import { StatusCode } from '../../common/enums/status-code.enum';
 import { ErrorCode } from '../../common/enums/error-code.enum';
 import { Role } from '../../common/enums/role.enum';
@@ -23,6 +23,7 @@ import {
   UpdateAppointmentStatusDto,
   UpdateAppointmentStatusEnum,
 } from './dto/update-appointment-status.dto';
+import { DoctorShift, getOffDayShifts } from '../../common/utils/doctor-shifts';
 import { RescheduleAppointmentDto } from './dto/reschedule-appointment.dto';
 import { UpdateAppointmentDto } from './dto/update-appointment.dto';
 
@@ -80,6 +81,23 @@ export class AppointmentService {
       current += interval;
     }
     return slots;
+  }
+
+  /** The doctor's shifts on a weekday; an unscheduled day can still be booked. */
+  private async findDayShifts(
+    doctorId: string,
+    branchId: string,
+    dayOfWeek: string,
+    transaction: Transaction,
+  ): Promise<DoctorShift[]> {
+    const schedules = await this.doctorScheduleModel.findAll({
+      where: { doctor_id: doctorId, branch_id: branchId, is_available: true },
+      transaction,
+    });
+    const daySchedules = schedules.filter(
+      (s) => String(s.day_of_week) === dayOfWeek,
+    );
+    return daySchedules.length > 0 ? daySchedules : getOffDayShifts(schedules);
   }
 
   async getAvailableSlots(user: any, query: any) {
@@ -233,18 +251,11 @@ export class AppointmentService {
             reason: 'Doctor is on leave',
             slots: [],
           });
-        } else if (
-          !scheduleMap.has(dayOfWeek) ||
-          scheduleMap.get(dayOfWeek)!.length === 0
-        ) {
-          results.push({
-            date: currentStr,
-            available: false,
-            reason: 'No schedule',
-            slots: [],
-          });
         } else {
-          const daySchedules = scheduleMap.get(dayOfWeek)!;
+          const isOffDay = !scheduleMap.has(dayOfWeek);
+          const daySchedules = isOffDay
+            ? getOffDayShifts(schedules)
+            : scheduleMap.get(dayOfWeek)!;
           const shiftSlotsMap = new Map<
             string,
             { time: string; available: boolean }[]
@@ -329,6 +340,7 @@ export class AppointmentService {
           results.push({
             date: currentStr,
             available: totalAvailableSlots > 0,
+            off_day: isOffDay,
             slot_duration_minutes: requestedDuration,
             total_slots: allSlots.length,
             booked_slots: allSlots.length - totalAvailableSlots,
@@ -581,23 +593,12 @@ export class AppointmentService {
         }
       }
 
-      const schedules = await this.doctorScheduleModel.findAll({
-        where: {
-          doctor_id: dto.doctor_id,
-          branch_id: dto.branch_id,
-          day_of_week: dayOfWeek,
-          is_available: true,
-        },
+      const schedules = await this.findDayShifts(
+        dto.doctor_id,
+        dto.branch_id,
+        dayOfWeek,
         transaction,
-      });
-      if (!schedules || schedules.length === 0)
-        throw new HttpException(
-          {
-            message: 'Doctor has no schedule on this day at this branch.',
-            error: ErrorCode.BAD_REQUEST,
-          },
-          StatusCode.BAD_REQUEST,
-        );
+      );
 
       let finalDuration = dto.duration_minutes || 15;
 
@@ -1200,7 +1201,7 @@ export class AppointmentService {
         'FRIDAY',
         'SATURDAY',
       ];
-      const dayOfWeek = dayNames[newScheduledAt.getDay()];
+      const dayOfWeek = dayNames[newScheduledAt.getUTCDay()];
 
       const leave = await this.doctorLeaveModel.findOne({
         where: {
@@ -1239,23 +1240,12 @@ export class AppointmentService {
         }
       }
 
-      const schedules = await this.doctorScheduleModel.findAll({
-        where: {
-          doctor_id: appointment.doctor_id,
-          branch_id: appointment.branch_id,
-          day_of_week: dayOfWeek,
-          is_available: true,
-        },
+      const schedules = await this.findDayShifts(
+        appointment.doctor_id,
+        appointment.branch_id,
+        dayOfWeek,
         transaction,
-      });
-      if (!schedules || schedules.length === 0)
-        throw new HttpException(
-          {
-            message: 'Doctor has no schedule on the selected day.',
-            error: ErrorCode.BAD_REQUEST,
-          },
-          StatusCode.BAD_REQUEST,
-        );
+      );
 
       const timeStr = newScheduledAt.toISOString().split('T')[1].slice(0, 5);
       const [hours, minutes] = timeStr.split(':').map(Number);
@@ -1583,24 +1573,12 @@ export class AppointmentService {
           }
         }
 
-        const schedules = await this.doctorScheduleModel.findAll({
-          where: {
-            doctor_id: doctorId,
-            branch_id: branchId,
-            day_of_week: dayOfWeek,
-            is_available: true,
-          },
+        const schedules = await this.findDayShifts(
+          doctorId,
+          branchId,
+          dayOfWeek,
           transaction,
-        });
-        if (!schedules || schedules.length === 0) {
-          throw new HttpException(
-            {
-              message: 'Doctor has no schedule on this day at this branch.',
-              error: ErrorCode.BAD_REQUEST,
-            },
-            StatusCode.BAD_REQUEST,
-          );
-        }
+        );
 
         const [hours, minutes] = timeStr.split(':').map(Number);
         const slotMinutes = hours * 60 + minutes;
