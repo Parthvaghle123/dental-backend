@@ -429,3 +429,6 @@ NEXT: getPatients puts the branch_id query value into raw SQL unescaped (SQL inj
 CHANGED: vercel.json → Pinned functions to hnd1 (Tokyo), next to the Supabase database.
 CHANGED: dental-frontend app/login/page.jsx → Opens the dashboard right after OTP verification instead of waiting for 12 preload calls.
 NEXT: Move startup schema changes (~65 sequential queries in onModuleInit hooks) out of cold start into a deploy-time step.
+CHANGED: dental-frontend book/reschedule appointment and create/edit invoice dialogs → Use the month calendar (CustomDatePicker) instead of the wheel picker.
+CHANGED: dental-frontend components/ui/custom-date-picker.jsx → Added `portal` and `clearable` options; fixed today being unselectable with a minDate in IST and the Today button picking the wrong month.
+CHANGED: dental-frontend lib/slot-utils.js → Clear messages when a doctor has no schedule that day, no schedule at the branch, or is on leave.
