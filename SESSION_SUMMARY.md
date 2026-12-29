@@ -432,3 +432,7 @@ NEXT: Move startup schema changes (~65 sequential queries in onModuleInit hooks)
 CHANGED: dental-frontend book/reschedule appointment and create/edit invoice dialogs → Use the month calendar (CustomDatePicker) instead of the wheel picker.
 CHANGED: dental-frontend components/ui/custom-date-picker.jsx → Added `portal` and `clearable` options; fixed today being unselectable with a minDate in IST and the Today button picking the wrong month.
 CHANGED: dental-frontend lib/slot-utils.js → Clear messages when a doctor has no schedule that day, no schedule at the branch, or is on leave.
+CHANGED: src/modules/patient/patient.service.ts → A mobile number already used in the clinic now returns 409 DUPLICATE_MOBILE with the existing patients; `allow_duplicate_mobile: true` confirms a shared family number. Added patient.service.spec.ts.
+CHANGED: src/common/filters/global-exception.filter.ts → Error responses include `data` when an exception provides it.
+CHANGED: dental-frontend register/edit patient dialogs → Show a shared-number warning (duplicate-mobile-dialog.jsx) instead of blocking.
+CHANGED: tsconfig.json → Set `types` and `strict: false` explicitly so VS Code (TypeScript 6) matches the project compiler; no build change.

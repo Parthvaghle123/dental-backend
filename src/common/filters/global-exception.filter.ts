@@ -16,6 +16,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     let statusCode = HttpStatus.INTERNAL_SERVER_ERROR;
     let message = 'Something went wrong. Please try again.';
     let error: string = ErrorCode.INTERNAL_ERROR;
+    let data: unknown;
 
     const getErrorCode = (status: number): string => {
       switch (status) {
@@ -54,6 +55,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       // Handle our custom error format or standard string format
       else if (res && typeof res === 'object') {
         message = res.message || message;
+        data = res.data;
         if (
           res.error &&
           typeof res.error === 'string' &&
@@ -81,6 +83,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       message,
       error,
       statusCode,
+      ...(data !== undefined && { data }),
     });
   }
 }

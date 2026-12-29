@@ -7,6 +7,7 @@ import {
 import { InjectModel, InjectConnection } from '@nestjs/sequelize';
 import { Sequelize } from 'sequelize-typescript';
 import { StatusCode } from '../../common/enums/status-code.enum';
+import { ErrorCode } from '../../common/enums/error-code.enum';
 import { Patient } from './entities/patient.model';
 import { Branch } from '../organization/entities/branch.model';
 import { User } from '../auth/entities/user.model';
@@ -23,7 +24,7 @@ import { CreateMedicalConditionDto } from './dto/create-medical-condition.dto';
 import { UpdateMedicalConditionDto } from './dto/update-medical-condition.dto';
 import { UpdateMedicalConditionStatusDto } from './dto/update-medical-condition-status.dto';
 import { UpdatePatientMedicalConditionDto } from './dto/update-patient-medical-condition.dto';
-import { Op, WhereOptions } from 'sequelize';
+import { Op, Transaction, WhereOptions } from 'sequelize';
 import { RequestUser } from '../../common/interfaces/request-user.interface';
 import { SubscriptionService } from '../subscription/subscription.service';
 
@@ -124,6 +125,45 @@ export class PatientService implements OnModuleInit {
     }
   }
 
+  // Families often share one number, so callers can skip this check once the user confirms
+  private async assertMobileNotInUse(
+    organizationId: string,
+    mobile: string,
+    message: string,
+    transaction: Transaction,
+    excludePatientId?: string,
+  ) {
+    const existingPatients = await this.patientModel.findAll({
+      where: {
+        mobile,
+        organization_id: organizationId,
+        ...(excludePatientId && { id: { [Op.ne]: excludePatientId } }),
+      },
+      attributes: [
+        'id',
+        'first_name',
+        'last_name',
+        'file_number',
+        'branch_id',
+        'is_active',
+      ],
+      order: [['created_at', 'ASC']],
+      limit: 10,
+      transaction,
+    });
+
+    if (existingPatients.length > 0) {
+      throw new HttpException(
+        {
+          message,
+          error: ErrorCode.DUPLICATE_MOBILE,
+          data: { existing_patients: existingPatients },
+        },
+        StatusCode.CONFLICT,
+      );
+    }
+  }
+
   async createPatient(reqUser: RequestUser, dto: CreatePatientDto) {
     const transaction = await this.sequelize.transaction();
     try {
@@ -142,15 +182,12 @@ export class PatientService implements OnModuleInit {
         );
       }
 
-      const duplicateMobile = await this.patientModel.findOne({
-        where: { mobile: dto.mobile, organization_id: reqUser.org_id },
-        transaction,
-      });
-
-      if (duplicateMobile) {
-        throw new HttpException(
+      if (!dto.allow_duplicate_mobile) {
+        await this.assertMobileNotInUse(
+          reqUser.org_id,
+          dto.mobile,
           'A patient with this mobile number already exists.',
-          StatusCode.CONFLICT,
+          transaction,
         );
       }
 
@@ -486,22 +523,18 @@ export class PatientService implements OnModuleInit {
         );
       }
 
-      if (dto.mobile && dto.mobile !== patient.mobile) {
-        const duplicateMobile = await this.patientModel.findOne({
-          where: {
-            mobile: dto.mobile,
-            organization_id: reqUser.org_id,
-            id: { [Op.ne]: id },
-          },
+      if (
+        dto.mobile &&
+        dto.mobile !== patient.mobile &&
+        !dto.allow_duplicate_mobile
+      ) {
+        await this.assertMobileNotInUse(
+          reqUser.org_id,
+          dto.mobile,
+          'This mobile number belongs to another patient.',
           transaction,
-        });
-
-        if (duplicateMobile) {
-          throw new HttpException(
-            'This mobile number belongs to another patient.',
-            StatusCode.CONFLICT,
-          );
-        }
+          id,
+        );
       }
 
       const updateData: Omit<

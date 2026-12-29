@@ -8,6 +8,7 @@ import {
   Matches,
   IsInt,
   IsArray,
+  IsBoolean,
 } from 'class-validator';
 
 export class CreatePatientDto {
@@ -67,4 +68,8 @@ export class CreatePatientDto {
   @IsArray()
   @IsString({ each: true })
   medical_conditions?: string[];
+
+  @IsOptional()
+  @IsBoolean()
+  allow_duplicate_mobile?: boolean;
 }
