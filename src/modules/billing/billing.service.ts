@@ -10,6 +10,7 @@ import * as crypto from 'crypto';
 import { InjectModel } from '@nestjs/sequelize';
 import { Sequelize } from 'sequelize-typescript';
 import { Op } from 'sequelize';
+import { buildPatientRecordSearch } from '../../common/utils/patient-record-search';
 import { Invoice, InvoiceStatus } from './entities/invoice.model';
 import { InvoiceLineItem } from './entities/invoice-line-item.model';
 import { Payment } from './entities/payment.model';
@@ -423,6 +424,7 @@ export class BillingService {
         treatment_plan_id,
         date_from,
         date_to,
+        search,
         page = 1,
         limit = 10,
       } = query;
@@ -440,6 +442,11 @@ export class BillingService {
       } else if (date_to) {
         whereClause.invoice_date = { [Op.lte]: date_to };
       }
+
+      const searchConditions = buildPatientRecordSearch(search, [
+        'invoice_number',
+      ]);
+      if (searchConditions.length) whereClause[Op.and] = searchConditions;
 
       const offset = (Number(page) - 1) * Number(limit);
 

@@ -2,6 +2,7 @@ import { Op } from 'sequelize';
 import { Sequelize } from 'sequelize-typescript';
 import { Injectable, HttpException, Logger } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
+import { buildPatientRecordSearch } from '../../common/utils/patient-record-search';
 import { StatusCode } from '../../common/enums/status-code.enum';
 import { ErrorCode } from '../../common/enums/error-code.enum';
 
@@ -443,6 +444,7 @@ export class ConsultationService {
         date_from,
         date_to,
         is_completed,
+        search,
         page = 1,
         limit = 10,
       } = query;
@@ -466,6 +468,11 @@ export class ConsultationService {
       } else if (date_to) {
         whereClause.consultation_date = { [Op.lte]: date_to };
       }
+
+      const searchConditions = buildPatientRecordSearch(search, [
+        'chief_complaint',
+      ]);
+      if (searchConditions.length) whereClause[Op.and] = searchConditions;
 
       const { rows, count } = await this.consultationModel.findAndCountAll({
         where: whereClause,

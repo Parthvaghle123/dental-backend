@@ -1,6 +1,7 @@
 import { Injectable, HttpException, Logger } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
 import { Sequelize } from 'sequelize-typescript';
+import { buildPatientRecordSearch } from '../../common/utils/patient-record-search';
 import { StatusCode } from '../../common/enums/status-code.enum';
 import { ErrorCode } from '../../common/enums/error-code.enum';
 
@@ -720,7 +721,14 @@ export class TreatmentService {
 
   async listTreatmentPlans(user: any, query: any) {
     try {
-      const { patient_id, branch_id, status, page = 1, limit = 10 } = query;
+      const {
+        patient_id,
+        branch_id,
+        status,
+        search,
+        page = 1,
+        limit = 10,
+      } = query;
       const offset = (Number(page) - 1) * Number(limit);
 
       const whereClause: any = { organization_id: user.org_id };
@@ -728,6 +736,9 @@ export class TreatmentService {
       if (patient_id) whereClause.patient_id = patient_id;
       if (branch_id) whereClause.branch_id = branch_id;
       if (status) whereClause.status = status;
+
+      const searchConditions = buildPatientRecordSearch(search, ['title']);
+      if (searchConditions.length) whereClause[Op.and] = searchConditions;
 
       const { rows, count } = await this.treatmentPlanModel.findAndCountAll({
         where: whereClause,

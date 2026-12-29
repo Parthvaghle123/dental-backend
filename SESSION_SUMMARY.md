@@ -437,3 +437,9 @@ CHANGED: src/common/filters/global-exception.filter.ts → Error responses inclu
 CHANGED: dental-frontend register/edit patient dialogs → Show a shared-number warning (duplicate-mobile-dialog.jsx) instead of blocking.
 CHANGED: tsconfig.json → Set `types` and `strict: false` explicitly so VS Code (TypeScript 6) matches the project compiler; no build change.
 CHANGED: src/modules/consultation → Added `PATCH /consultations/:id/reopen`; dental-frontend patient page Consultations menu now offers Complete / Open by status.
+ADDED: dental-frontend clinic-wide list pages for consultations, treatment plans, prescriptions and invoices (components/records/record-list-page.jsx), opened from a new arrow menu on Patients in the sidebar.
+CHANGED: dental-frontend components/sidebar.jsx → Header breadcrumb replaced by an icon + page name box; the separate Appointments sidebar entry moved into the Patients arrow menu.
+CHANGED: dental-frontend components/sidebar.jsx → Desktop sidebar narrowed from 288px to 240px (logo spacing reduced to fit).
+CHANGED: dental-frontend components/records/record-list-page.jsx → Consultations, treatment plans, prescriptions and invoices lists now use the Patients page table design (avatar, file number chip, actions menu, numbered pages, mobile cards).
+ADDED: src/common/utils/patient-record-search.ts → `search` query on the consultations, treatment plans and invoices lists (patient name, file number, mobile, plus complaint / plan title / invoice number).
+ADDED: dental-frontend record list pages → New button (pick a patient, then the existing form opens on the patient page via `?create=`), search box and status filters. Draft invoices and On Hold plans have no filter of their own but still show under All.
