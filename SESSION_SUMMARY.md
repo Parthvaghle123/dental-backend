@@ -426,3 +426,6 @@ CHANGED: src/modules/patient/patient.service.ts → Replaced `any` with real typ
 ADDED: src/common/interfaces/request-user.interface.ts → Type for the logged-in user passed to services.
 CHANGED: tsconfig.json → Removed deprecated and unused `baseUrl`.
 NEXT: getPatients puts the branch_id query value into raw SQL unescaped (SQL injection risk).
+CHANGED: vercel.json → Pinned functions to hnd1 (Tokyo), next to the Supabase database.
+CHANGED: dental-frontend app/login/page.jsx → Opens the dashboard right after OTP verification instead of waiting for 12 preload calls.
+NEXT: Move startup schema changes (~65 sequential queries in onModuleInit hooks) out of cold start into a deploy-time step.
