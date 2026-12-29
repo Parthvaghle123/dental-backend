@@ -10,6 +10,10 @@ import { User } from '../auth/entities/user.model';
 import { DoctorProfile } from '../doctor/entities/doctor-profile.model';
 import { Branch } from '../organization/entities/branch.model';
 import { MedicineMaster } from './entities/medicine-master.model';
+import { ProcedureCatalog } from '../catalog/entities/procedure-catalog.model';
+import { TreatmentPrescription } from './entities/treatment-prescription.model';
+import { TreatmentPrescriptionController } from './treatment-prescription.controller';
+import { TreatmentPrescriptionService } from './treatment-prescription.service';
 
 @Module({
   imports: [
@@ -22,10 +26,12 @@ import { MedicineMaster } from './entities/medicine-master.model';
       DoctorProfile,
       Branch,
       MedicineMaster,
+      ProcedureCatalog,
+      TreatmentPrescription,
     ]),
   ],
-  controllers: [PrescriptionController],
-  providers: [PrescriptionService],
+  controllers: [PrescriptionController, TreatmentPrescriptionController],
+  providers: [PrescriptionService, TreatmentPrescriptionService],
   exports: [SequelizeModule, PrescriptionService],
 })
 export class PrescriptionModule {}

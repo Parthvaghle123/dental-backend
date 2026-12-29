@@ -26,6 +26,7 @@ import { Appointment } from '../appointment/entities/appointment.model';
 import { AppointmentStatusHistory } from '../appointment/entities/appointment-status-history.model';
 import { Prescription } from '../prescription/entities/prescription.model';
 import { PrescriptionMedicine } from '../prescription/entities/prescription-medicine.model';
+import { PrescriptionService } from '../prescription/prescription.service';
 import { Op } from 'sequelize';
 
 import { CreateTreatmentPlanDto } from './dto/create-treatment-plan.dto';
@@ -55,6 +56,7 @@ export class TreatmentService {
     @InjectModel(DoctorProfile)
     private doctorProfileModel: typeof DoctorProfile,
     private sequelize: Sequelize,
+    private prescriptionService: PrescriptionService,
   ) {}
 
   async createTreatmentPlan(user: any, dto: CreateTreatmentPlanDto) {
@@ -173,9 +175,10 @@ export class TreatmentService {
         { transaction },
       );
 
+      const newPhases: TreatmentPlanPhase[] = [];
       for (let i = 0; i < dto.phases.length; i++) {
         const phase = dto.phases[i];
-        await this.phaseModel.create(
+        const created = await this.phaseModel.create(
           {
             treatment_plan_id: plan.id,
             phase_number: i + 1,
@@ -193,8 +196,15 @@ export class TreatmentService {
           },
           { transaction },
         );
+        newPhases.push(created);
       }
 
+      await this.prescriptionService.addTreatmentPrescriptions(
+        plan,
+        newPhases,
+        user.sub,
+        transaction,
+      );
       await this.syncMasterInvoice(user, plan, transaction);
 
       await transaction.commit();
@@ -469,6 +479,12 @@ export class TreatmentService {
         { transaction },
       );
 
+      await this.prescriptionService.addTreatmentPrescriptions(
+        plan,
+        [phase],
+        user.sub,
+        transaction,
+      );
       await this.syncMasterInvoice(user, plan, transaction);
       await transaction.commit();
 
@@ -1020,6 +1036,9 @@ export class TreatmentService {
         }
       }
 
+      const isNewTreatment =
+        !!dto.procedure_id && dto.procedure_id !== phase.procedure_id;
+
       await phase.update(
         {
           title: dto.title ?? phase.title,
@@ -1032,6 +1051,15 @@ export class TreatmentService {
         },
         { transaction },
       );
+
+      if (isNewTreatment) {
+        await this.prescriptionService.addTreatmentPrescriptions(
+          plan,
+          [phase],
+          user.sub,
+          transaction,
+        );
+      }
 
       // Recalculate plan total_cost
       const allPhases = await this.phaseModel.findAll({
@@ -1124,6 +1152,10 @@ export class TreatmentService {
         );
       }
 
+      await this.prescriptionService.releaseTreatmentPrescription(
+        phase,
+        transaction,
+      );
       await phase.destroy({ transaction });
 
       // Recalculate plan costs and total_phases

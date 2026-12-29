@@ -7,6 +7,7 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
+import { Transaction } from 'sequelize';
 import { Sequelize } from 'sequelize-typescript';
 import { Prescription } from './entities/prescription.model';
 import { PrescriptionMedicine } from './entities/prescription-medicine.model';
@@ -18,6 +19,10 @@ import { Branch } from '../organization/entities/branch.model';
 import { TreatmentPlan } from '../treatment/entities/treatment-plan.model';
 import { TreatmentPlanPhase } from '../treatment/entities/treatment-plan-phase.model';
 import { MedicineMaster } from './entities/medicine-master.model';
+import {
+  TreatmentPrescription,
+  TreatmentPrescriptionMedicine,
+} from './entities/treatment-prescription.model';
 import { CreatePrescriptionDto } from './dto/create-prescription.dto';
 import { UpdatePrescriptionDto } from './dto/update-prescription.dto';
 
@@ -37,6 +42,8 @@ export class PrescriptionService {
     @InjectModel(Branch) private branchModel: typeof Branch,
     @InjectModel(MedicineMaster)
     private medicineMasterModel: typeof MedicineMaster,
+    @InjectModel(TreatmentPrescription)
+    private treatmentPrescriptionModel: typeof TreatmentPrescription,
     private sequelize: Sequelize,
   ) {}
 
@@ -179,6 +186,7 @@ export class PrescriptionService {
       advice: prescription.advice || null,
       consultation_id: prescription.consultation_id || null,
       treatment_plan_phase_id: prescription.treatment_plan_phase_id || null,
+      treatment_prescription_id: prescription.treatment_prescription_id || null,
       consultation_date: consultationDate,
       patient: {
         id: patient?.id,
@@ -217,6 +225,169 @@ export class PrescriptionService {
       })),
       created_at: prescription.created_at,
     };
+  }
+
+  private async insertPrescription(
+    values: {
+      consultation_id: string | null;
+      treatment_plan_phase_id: string | null;
+      treatment_prescription_id?: string;
+      patient_id: string | null;
+      doctor_id: string;
+      advice: string | null;
+    },
+    medicines: TreatmentPrescriptionMedicine[],
+    transaction: Transaction,
+  ) {
+    const created = await this.prescriptionModel.create(values, {
+      transaction,
+    });
+
+    await this.prescriptionMedicineModel.bulkCreate(
+      medicines.map((med, index) => ({
+        prescription_id: created.id,
+        medicine_name: med.medicine_name,
+        dosage: med.dosage,
+        quantity: med.quantity,
+        duration_days: med.duration_days,
+        timing: med.timing,
+        sort_order: index + 1,
+      })),
+      { transaction },
+    );
+
+    for (const med of medicines) {
+      const medicineMaster = await this.medicineMasterModel.findOne({
+        where: { name: med.medicine_name },
+        transaction,
+      });
+      await medicineMaster?.decrement('stock_quantity', {
+        by: med.quantity || 0,
+        transaction,
+      });
+    }
+
+    return created;
+  }
+
+  /**
+   * Gives each new phase the prescription saved for its treatment. A treatment
+   * repeated in the plan is prescribed once, so the patient does not get the
+   * same medicines twice.
+   */
+  async addTreatmentPrescriptions(
+    plan: TreatmentPlan,
+    newPhases: TreatmentPlanPhase[],
+    userId: string,
+    transaction: Transaction,
+  ) {
+    const procedureIds = newPhases.map((p) => p.procedure_id).filter(Boolean);
+    if (procedureIds.length === 0) return;
+
+    const templates = await this.treatmentPrescriptionModel.findAll({
+      where: {
+        organization_id: plan.organization_id,
+        procedure_id: procedureIds,
+      },
+      transaction,
+    });
+    if (templates.length === 0) return;
+
+    const planPhases = await (
+      this.sequelize.models.TreatmentPlanPhase as typeof TreatmentPlanPhase
+    ).findAll({ where: { treatment_plan_id: plan.id }, transaction });
+    const existing = await this.prescriptionModel.findAll({
+      where: { treatment_plan_phase_id: planPhases.map((p) => p.id) },
+      transaction,
+    });
+    const consultation = plan.consultation_id
+      ? await this.consultationModel.findOne({
+          where: {
+            id: plan.consultation_id,
+            organization_id: plan.organization_id,
+          },
+          transaction,
+        })
+      : null;
+
+    const prescribedPhaseIds = new Set(
+      existing.map((p) => p.treatment_plan_phase_id),
+    );
+    const usedTemplateIds = new Set(
+      existing.map((p) => p.treatment_prescription_id),
+    );
+
+    for (const phase of newPhases) {
+      const template = templates.find(
+        (t) => t.procedure_id === phase.procedure_id,
+      );
+      if (
+        !template ||
+        usedTemplateIds.has(template.id) ||
+        prescribedPhaseIds.has(phase.id)
+      )
+        continue;
+
+      usedTemplateIds.add(template.id);
+      await this.insertPrescription(
+        {
+          consultation_id: null,
+          treatment_plan_phase_id: phase.id,
+          treatment_prescription_id: template.id,
+          patient_id: plan.patient_id,
+          doctor_id: consultation?.doctor_id ?? userId,
+          advice: template.advice,
+        },
+        template.medicines,
+        transaction,
+      );
+    }
+  }
+
+  /**
+   * Before a phase is removed, its automatic prescription moves to another phase
+   * of the same treatment, or is deleted when the plan has none left.
+   */
+  async releaseTreatmentPrescription(
+    phase: TreatmentPlanPhase,
+    transaction: Transaction,
+  ) {
+    const prescription = await this.prescriptionModel.findOne({
+      where: { treatment_plan_phase_id: phase.id },
+      transaction,
+    });
+    if (!prescription?.treatment_prescription_id) return;
+
+    const siblings = await (
+      this.sequelize.models.TreatmentPlanPhase as typeof TreatmentPlanPhase
+    ).findAll({
+      where: {
+        treatment_plan_id: phase.treatment_plan_id,
+        procedure_id: phase.procedure_id,
+      },
+      order: [['phase_number', 'ASC']],
+      transaction,
+    });
+    const taken = await this.prescriptionModel.findAll({
+      where: { treatment_plan_phase_id: siblings.map((p) => p.id) },
+      transaction,
+    });
+    const next = siblings.find(
+      (p) => !taken.some((t) => t.treatment_plan_phase_id === p.id),
+    );
+    if (next) {
+      await prescription.update(
+        { treatment_plan_phase_id: next.id },
+        { transaction },
+      );
+      return;
+    }
+
+    await this.prescriptionMedicineModel.destroy({
+      where: { prescription_id: prescription.id },
+      transaction,
+    });
+    await prescription.destroy({ transaction });
   }
 
   async createPrescription(user: any, dto: CreatePrescriptionDto) {
@@ -310,8 +481,8 @@ export class PrescriptionService {
         }
       }
 
-      const prescription = await this.sequelize.transaction(async (t) => {
-        const created = await this.prescriptionModel.create(
+      const prescription = await this.sequelize.transaction((t) => {
+        return this.insertPrescription(
           {
             consultation_id: dto.consultation_id || null,
             treatment_plan_phase_id: dto.treatment_plan_phase_id || null,
@@ -319,41 +490,9 @@ export class PrescriptionService {
             doctor_id: targetDoctorId,
             advice: dto.advice || null,
           },
-          { transaction: t },
+          dto.medicines,
+          t,
         );
-
-        const medicinesToInsert = dto.medicines.map((med, index) => ({
-          prescription_id: created.id,
-          medicine_name: med.medicine_name,
-          dosage: med.dosage,
-          quantity: med.quantity,
-          duration_days: med.duration_days,
-          timing: med.timing,
-          sort_order: index + 1,
-        }));
-
-        await this.prescriptionMedicineModel.bulkCreate(medicinesToInsert, {
-          transaction: t,
-        });
-
-        // Decrement stock for medicines
-        for (const med of dto.medicines) {
-          const medicineMaster = await this.medicineMasterModel.findOne({
-            where: { name: med.medicine_name },
-            transaction: t,
-          });
-
-          if (medicineMaster) {
-            const decrementAmount = med.quantity || 0;
-            // Ensure stock doesn't go negative, or just let it if that's the business rule. For now we just decrement.
-            await medicineMaster.decrement('stock_quantity', {
-              by: decrementAmount,
-              transaction: t,
-            });
-          }
-        }
-
-        return created;
       });
 
       return await this.buildPrescriptionResponse(prescription);

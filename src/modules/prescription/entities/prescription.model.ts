@@ -34,6 +34,11 @@ export class Prescription extends Model {
   @Column(DataType.UUID)
   treatment_plan_phase_id: string;
 
+  // Set when the prescription was added automatically from a treatment prescription
+  @AllowNull(true)
+  @Column(DataType.UUID)
+  treatment_prescription_id: string | null;
+
   @ForeignKey(() => Patient)
   @AllowNull(false)
   @Column(DataType.UUID)
