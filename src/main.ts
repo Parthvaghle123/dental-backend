@@ -5,9 +5,11 @@ import { AppModule } from './app.module';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { join } from 'path';
 import { json, urlencoded } from 'express';
+import type { Express, NextFunction, Request, Response } from 'express';
+import type { CorsOptions } from '@nestjs/common/interfaces/external/cors-options.interface';
 
-export const corsOptions = {
-  origin: (origin: string, callback: any) => {
+export const corsOptions: CorsOptions = {
+  origin: (origin, callback) => {
     const allowedOrigins = [
       'https://www.dentcare360.in',
       'https://dentcare360.in',
@@ -56,14 +58,14 @@ export const corsOptions = {
   optionsSuccessStatus: 204,
 };
 
-let cachedApp: any;
+let cachedApp: Express | undefined;
 
-async function bootstrapServer() {
+async function bootstrapServer(): Promise<Express> {
   if (!cachedApp) {
     const app = await NestFactory.create<NestExpressApplication>(AppModule);
     app.useStaticAssets(join(__dirname, '..', 'public'));
 
-    app.use((req: any, res: any, next: any) => {
+    app.use((req: Request, res: Response, next: NextFunction) => {
       console.log(
         '======> req url:',
         req.url,
@@ -73,7 +75,7 @@ async function bootstrapServer() {
       next();
     });
 
-    app.use('/', (req: any, res: any, next: any) => {
+    app.use('/', (req: Request, res: Response, next: NextFunction) => {
       if (req.path === '/') {
         return res.json('Dental Server working!');
       }
@@ -106,7 +108,7 @@ if (!process.env.VERCEL) {
     const app = await NestFactory.create<NestExpressApplication>(AppModule);
     app.useStaticAssets(join(__dirname, '..', 'public'));
 
-    app.use((req: any, res: any, next: any) => {
+    app.use((req: Request, res: Response, next: NextFunction) => {
       console.log(
         '======> req url:',
         req.url,
@@ -116,7 +118,7 @@ if (!process.env.VERCEL) {
       next();
     });
 
-    app.use('/', (req: any, res: any, next: any) => {
+    app.use('/', (req: Request, res: Response, next: NextFunction) => {
       if (req.path === '/') {
         return res.json('Dental Server working!');
       }
@@ -146,13 +148,16 @@ if (!process.env.VERCEL) {
       `🚀 Application successfully started and listening on port ${port}`,
     );
   }
-  startLocal();
+  startLocal().catch((error: unknown) => {
+    console.error('Server failed to start:', error);
+    process.exit(1);
+  });
 }
 
 // Export default handler for Vercel Serverless Functions
-export default async function handler(req: any, res: any) {
+export default async function handler(req: Request, res: Response) {
   const app = await bootstrapServer();
-  return app(req, res);
+  app(req, res);
 }
 
 // Disable Vercel's default 1MB body parser so Multer can handle the multipart stream
