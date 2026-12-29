@@ -436,3 +436,4 @@ CHANGED: src/modules/patient/patient.service.ts → A mobile number already used
 CHANGED: src/common/filters/global-exception.filter.ts → Error responses include `data` when an exception provides it.
 CHANGED: dental-frontend register/edit patient dialogs → Show a shared-number warning (duplicate-mobile-dialog.jsx) instead of blocking.
 CHANGED: tsconfig.json → Set `types` and `strict: false` explicitly so VS Code (TypeScript 6) matches the project compiler; no build change.
+CHANGED: src/modules/consultation → Added `PATCH /consultations/:id/reopen`; dental-frontend patient page Consultations menu now offers Complete / Open by status.

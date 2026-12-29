@@ -14,6 +14,7 @@ import {
 import { ConsultationService } from './consultation.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import type { RequestUser } from '../../common/interfaces/request-user.interface';
 
 import { CreateConsultationDto } from './dto/create-consultation.dto';
 import { UpdateConsultationDto } from './dto/update-consultation.dto';
@@ -105,6 +106,15 @@ export class ConsultationController {
   ) {
     const data = await this.consultationService.completeConsultation(user, id);
     return { message: 'Consultation marked as completed.', data };
+  }
+
+  @Patch(':id/reopen')
+  async reopenConsultation(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: RequestUser,
+  ) {
+    const data = await this.consultationService.reopenConsultation(user, id);
+    return { message: 'Consultation reopened.', data };
   }
 
   @Get(':id/dental-chart')

@@ -12,6 +12,7 @@ import { Patient } from '../patient/entities/patient.model';
 import { Branch } from '../organization/entities/branch.model';
 import { User } from '../auth/entities/user.model';
 import { Role } from '../../common/enums/role.enum';
+import { RequestUser } from '../../common/interfaces/request-user.interface';
 
 import { CreateConsultationDto } from './dto/create-consultation.dto';
 import { UpdateConsultationDto } from './dto/update-consultation.dto';
@@ -550,6 +551,46 @@ export class ConsultationService {
     } catch (error) {
       if (error instanceof HttpException) throw error;
       this.logger.error(`[completeConsultation] Error:`, error);
+      throw new HttpException(
+        'Something went wrong. Please try again.',
+        StatusCode.INTERNAL_SERVER_ERROR,
+      );
+    }
+  }
+
+  async reopenConsultation(user: RequestUser, id: string) {
+    try {
+      const consultation = await this.consultationModel.findOne({
+        where: { id, organization_id: user.org_id },
+      });
+
+      if (!consultation) {
+        throw new HttpException(
+          { message: 'Consultation not found.', error: ErrorCode.NOT_FOUND },
+          StatusCode.NOT_FOUND,
+        );
+      }
+
+      if (!consultation.is_completed) {
+        throw new HttpException(
+          {
+            message: 'Consultation is already open.',
+            error: ErrorCode.BAD_REQUEST,
+          },
+          StatusCode.BAD_REQUEST,
+        );
+      }
+
+      await consultation.update({ is_completed: false });
+
+      return {
+        id: consultation.id,
+        is_completed: false,
+        updated_at: consultation.updated_at,
+      };
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      this.logger.error(`[reopenConsultation] Error:`, error);
       throw new HttpException(
         'Something went wrong. Please try again.',
         StatusCode.INTERNAL_SERVER_ERROR,
