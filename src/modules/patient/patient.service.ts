@@ -1,4 +1,9 @@
-import { Injectable, HttpException, Logger, OnModuleInit } from '@nestjs/common';
+import {
+  Injectable,
+  HttpException,
+  Logger,
+  OnModuleInit,
+} from '@nestjs/common';
 import { InjectModel, InjectConnection } from '@nestjs/sequelize';
 import { Sequelize } from 'sequelize-typescript';
 import { StatusCode } from '../../common/enums/status-code.enum';
@@ -18,7 +23,8 @@ import { CreateMedicalConditionDto } from './dto/create-medical-condition.dto';
 import { UpdateMedicalConditionDto } from './dto/update-medical-condition.dto';
 import { UpdateMedicalConditionStatusDto } from './dto/update-medical-condition-status.dto';
 import { UpdatePatientMedicalConditionDto } from './dto/update-patient-medical-condition.dto';
-import { Op } from 'sequelize';
+import { Op, WhereOptions } from 'sequelize';
+import { RequestUser } from '../../common/interfaces/request-user.interface';
 import { SubscriptionService } from '../subscription/subscription.service';
 
 @Injectable()
@@ -44,10 +50,15 @@ export class PatientService implements OnModuleInit {
 
   async onModuleInit() {
     try {
-      this.logger.log('Checking and deduplicating medical_condition_masters table...');
+      this.logger.log(
+        'Checking and deduplicating medical_condition_masters table...',
+      );
       await this.cleanupDuplicateConditions();
     } catch (err) {
-      this.logger.error('Failed to cleanup duplicate medical conditions on init:', err);
+      this.logger.error(
+        'Failed to cleanup duplicate medical conditions on init:',
+        err,
+      );
     }
   }
 
@@ -58,7 +69,12 @@ export class PatientService implements OnModuleInit {
     try {
       const allConditions = await this.conditionMasterModel.findAll({
         order: [
-          [this.sequelize.literal('CASE WHEN organization_id IS NOT NULL THEN 0 ELSE 1 END'), 'ASC'],
+          [
+            this.sequelize.literal(
+              'CASE WHEN organization_id IS NOT NULL THEN 0 ELSE 1 END',
+            ),
+            'ASC',
+          ],
           ['created_at', 'ASC'],
         ],
       });
@@ -99,14 +115,16 @@ export class PatientService implements OnModuleInit {
           `[cleanupDuplicateConditions] Successfully removed ${uniqueDeleteIds.length} duplicate medical condition records.`,
         );
       } else {
-        this.logger.log('[cleanupDuplicateConditions] No duplicate medical condition master records found.');
+        this.logger.log(
+          '[cleanupDuplicateConditions] No duplicate medical condition master records found.',
+        );
       }
     } catch (error) {
       this.logger.error('[cleanupDuplicateConditions] Error:', error);
     }
   }
 
-  async createPatient(reqUser: any, dto: CreatePatientDto) {
+  async createPatient(reqUser: RequestUser, dto: CreatePatientDto) {
     const transaction = await this.sequelize.transaction();
     try {
       const branch = await this.branchModel.findOne({
@@ -249,7 +267,7 @@ export class PatientService implements OnModuleInit {
   }
 
   async getPatients(
-    reqUser: any,
+    reqUser: RequestUser,
     filters: {
       search?: string;
       branch_id?: string;
@@ -263,7 +281,11 @@ export class PatientService implements OnModuleInit {
       const limit = filters.limit ? parseInt(filters.limit, 10) : 10000;
       const offset = (page - 1) * limit;
 
-      const whereClause: any = { organization_id: reqUser.org_id };
+      const whereClause: {
+        organization_id: string;
+        is_active?: boolean;
+        [Op.or]?: WhereOptions[];
+      } = { organization_id: reqUser.org_id };
 
       if (filters.is_active !== undefined) {
         whereClause.is_active = filters.is_active === 'true';
@@ -335,9 +357,8 @@ export class PatientService implements OnModuleInit {
         notes: patient.notes,
         registration_branch: patient.branch || null,
         branches:
-          patient.patient_branches
-            ?.map((pb: any) => pb.branch)
-            .filter(Boolean) || [],
+          patient.patient_branches?.map((pb) => pb.branch).filter(Boolean) ||
+          [],
         created_by: patient.created_by_relation || null,
         created_at: patient.created_at,
       }));
@@ -363,7 +384,7 @@ export class PatientService implements OnModuleInit {
     }
   }
 
-  async getPatientById(reqUser: any, id: string) {
+  async getPatientById(reqUser: RequestUser, id: string) {
     try {
       const patient = await this.patientModel.findOne({
         where: { id, organization_id: reqUser.org_id },
@@ -384,17 +405,18 @@ export class PatientService implements OnModuleInit {
         throw new HttpException('Patient not found.', StatusCode.NOT_FOUND);
       }
 
-      const branch = await this.branchModel.findByPk(patient.branch_id);
-      const user = await this.userModel.findByPk(patient.created_by);
+      const [branch, user, patientConditions] = await Promise.all([
+        this.branchModel.findByPk(patient.branch_id),
+        this.userModel.findByPk(patient.created_by),
+        this.patientConditionModel.findAll({
+          where: { patient_id: id },
+          include: [
+            { model: MedicalConditionMaster, attributes: ['id', 'name'] },
+          ],
+        }),
+      ]);
 
-      const patientConditions = await this.patientConditionModel.findAll({
-        where: { patient_id: id },
-        include: [
-          { model: MedicalConditionMaster, attributes: ['id', 'name'] },
-        ],
-      });
-
-      const medical_conditions = patientConditions.map((pc: any) => ({
+      const medical_conditions = patientConditions.map((pc) => ({
         id: pc.condition_id,
         name: pc.condition?.name || null,
       }));
@@ -421,9 +443,8 @@ export class PatientService implements OnModuleInit {
             }
           : null,
         branches:
-          patient.patient_branches
-            ?.map((pb: any) => pb.branch)
-            .filter(Boolean) || [],
+          patient.patient_branches?.map((pb) => pb.branch).filter(Boolean) ||
+          [],
         created_by: user
           ? {
               id: user.id,
@@ -446,7 +467,7 @@ export class PatientService implements OnModuleInit {
     }
   }
 
-  async updatePatient(reqUser: any, id: string, dto: UpdatePatientDto) {
+  async updatePatient(reqUser: RequestUser, id: string, dto: UpdatePatientDto) {
     const transaction = await this.sequelize.transaction();
     try {
       const patient = await this.patientModel.findOne({
@@ -483,7 +504,10 @@ export class PatientService implements OnModuleInit {
         }
       }
 
-      const updateData: any = {};
+      const updateData: Omit<
+        UpdatePatientDto,
+        'registration_branch_id' | 'medical_conditions'
+      > & { branch_id?: string } = {};
       if (dto.first_name !== undefined) updateData.first_name = dto.first_name;
       if (dto.last_name !== undefined) updateData.last_name = dto.last_name;
       if (dto.mobile !== undefined) updateData.mobile = dto.mobile;
@@ -569,7 +593,7 @@ export class PatientService implements OnModuleInit {
   }
 
   async updatePatientStatus(
-    reqUser: any,
+    reqUser: RequestUser,
     id: string,
     dto: UpdatePatientStatusDto,
   ) {
@@ -601,7 +625,7 @@ export class PatientService implements OnModuleInit {
     }
   }
 
-  async getPatientMedicalConditions(reqUser: any, patientId: string) {
+  async getPatientMedicalConditions(reqUser: RequestUser, patientId: string) {
     try {
       const patient = await this.patientModel.findOne({
         where: { id: patientId, organization_id: reqUser.org_id },
@@ -620,7 +644,7 @@ export class PatientService implements OnModuleInit {
         order: [['created_at', 'DESC']],
       });
 
-      return conditions.map((pc: any) => ({
+      return conditions.map((pc) => ({
         id: pc.id,
         condition_id: pc.condition_id,
         condition_name: pc.condition?.name || null,
@@ -645,7 +669,7 @@ export class PatientService implements OnModuleInit {
   }
 
   async addPatientMedicalCondition(
-    reqUser: any,
+    reqUser: RequestUser,
     patientId: string,
     dto: AddMedicalConditionDto,
   ) {
@@ -712,7 +736,7 @@ export class PatientService implements OnModuleInit {
   }
 
   async updatePatientMedicalCondition(
-    reqUser: any,
+    reqUser: RequestUser,
     patientId: string,
     conditionId: string,
     dto: UpdatePatientMedicalConditionDto,
@@ -775,12 +799,17 @@ export class PatientService implements OnModuleInit {
       }
 
       await record.update({
-        condition_id: dto.condition_id !== undefined ? dto.condition_id : record.condition_id,
+        condition_id:
+          dto.condition_id !== undefined
+            ? dto.condition_id
+            : record.condition_id,
         notes: dto.notes !== undefined ? dto.notes : record.notes,
       });
 
       if (!conditionName) {
-        const cond = await this.conditionMasterModel.findByPk(record.condition_id);
+        const cond = await this.conditionMasterModel.findByPk(
+          record.condition_id,
+        );
         conditionName = cond?.name || null;
       }
 
@@ -802,7 +831,7 @@ export class PatientService implements OnModuleInit {
   }
 
   async removePatientMedicalCondition(
-    reqUser: any,
+    reqUser: RequestUser,
     patientId: string,
     conditionId: string,
   ) {
@@ -840,7 +869,7 @@ export class PatientService implements OnModuleInit {
     }
   }
 
-  async getMedicalConditions(reqUser: any) {
+  async getMedicalConditions(reqUser: RequestUser) {
     try {
       const conditions = await this.conditionMasterModel.findAll({
         where: {
@@ -849,14 +878,24 @@ export class PatientService implements OnModuleInit {
         },
         order: [
           ['name', 'ASC'],
-          [this.sequelize.literal('CASE WHEN organization_id IS NOT NULL THEN 0 ELSE 1 END'), 'ASC'],
+          [
+            this.sequelize.literal(
+              'CASE WHEN organization_id IS NOT NULL THEN 0 ELSE 1 END',
+            ),
+            'ASC',
+          ],
           ['created_at', 'ASC'],
         ],
       });
 
       // Deduplicate by normalized name (case-insensitive & trimmed)
       const seenNames = new Set<string>();
-      const uniqueConditions: any[] = [];
+      const uniqueConditions: {
+        id: string;
+        name: string;
+        is_system: boolean;
+        is_active: boolean;
+      }[] = [];
 
       for (const c of conditions) {
         const normalized = (c.name || '').trim().toLowerCase();
@@ -882,7 +921,10 @@ export class PatientService implements OnModuleInit {
     }
   }
 
-  async createMedicalCondition(reqUser: any, dto: CreateMedicalConditionDto) {
+  async createMedicalCondition(
+    reqUser: RequestUser,
+    dto: CreateMedicalConditionDto,
+  ) {
     try {
       const duplicate = await this.conditionMasterModel.findOne({
         where: {
@@ -924,7 +966,7 @@ export class PatientService implements OnModuleInit {
   }
 
   async updateMedicalCondition(
-    reqUser: any,
+    reqUser: RequestUser,
     id: string,
     dto: UpdateMedicalConditionDto,
   ) {
@@ -984,7 +1026,7 @@ export class PatientService implements OnModuleInit {
   }
 
   async updateMedicalConditionStatus(
-    reqUser: any,
+    reqUser: RequestUser,
     id: string,
     dto: UpdateMedicalConditionStatusDto,
   ) {
@@ -1025,7 +1067,7 @@ export class PatientService implements OnModuleInit {
     }
   }
 
-  async deleteMedicalCondition(reqUser: any, id: string) {
+  async deleteMedicalCondition(reqUser: RequestUser, id: string) {
     try {
       const condition = await this.conditionMasterModel.findOne({
         where: { id, organization_id: reqUser.org_id },
@@ -1069,7 +1111,11 @@ export class PatientService implements OnModuleInit {
     }
   }
 
-  async getToothHistory(reqUser: any, patientId: string, tooth: string) {
+  async getToothHistory(
+    reqUser: RequestUser,
+    patientId: string,
+    tooth: string,
+  ) {
     try {
       const patient = await this.patientModel.findOne({
         where: { id: patientId, organization_id: reqUser.org_id },
@@ -1097,7 +1143,7 @@ export class PatientService implements OnModuleInit {
         ],
       });
 
-      return history.map((entry: any) => ({
+      return history.map((entry) => ({
         id: entry.id,
         tooth_number: entry.tooth_number,
         condition: entry.condition,
@@ -1128,7 +1174,11 @@ export class PatientService implements OnModuleInit {
     }
   }
 
-  async associateBranch(reqUser: any, patientId: string, branchId: string) {
+  async associateBranch(
+    reqUser: RequestUser,
+    patientId: string,
+    branchId: string,
+  ) {
     try {
       const patient = await this.patientModel.findOne({
         where: { id: patientId, organization_id: reqUser.org_id },
@@ -1144,7 +1194,7 @@ export class PatientService implements OnModuleInit {
         throw new HttpException('Branch not found.', StatusCode.NOT_FOUND);
       }
 
-      const [assoc, created] = await this.patientBranchModel.findOrCreate({
+      const [, created] = await this.patientBranchModel.findOrCreate({
         where: { patient_id: patientId, branch_id: branchId },
       });
 

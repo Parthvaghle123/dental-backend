@@ -158,47 +158,52 @@ export class ConsultationService {
         );
       }
 
-      const patient = await this.patientModel.findOne({
-        where: { id: consultation.patient_id },
-        attributes: [
-          'id',
-          'file_number',
-          'first_name',
-          'last_name',
-          'mobile',
-          'gender',
-          'age',
-        ],
-      });
-
-      const doctor = await this.userModel.findOne({
-        where: { id: consultation.doctor_id },
-        attributes: ['id', 'first_name', 'last_name', 'role'],
-      });
-
-      const branch = await this.branchModel.findOne({
-        where: { id: consultation.branch_id },
-        attributes: ['id', 'name', 'city', 'color_code'],
-      });
-
-      const dental_chart = await this.dentalChartEntryModel.findAll({
-        where: { consultation_id: id },
-        order: [['created_at', 'ASC']],
-        attributes: [
-          'id',
-          'tooth_number',
-          'condition',
-          'notes',
-          'color',
-          'created_at',
-        ],
-      });
-
-      const documents = await this.consultationDocModel.findAll({
-        where: { consultation_id: id },
-        order: [['created_at', 'ASC']],
-        attributes: ['id', 'file_url', 'file_name', 'file_type', 'created_at'],
-      });
+      const [patient, doctor, branch, dental_chart, documents] =
+        await Promise.all([
+          this.patientModel.findOne({
+            where: { id: consultation.patient_id },
+            attributes: [
+              'id',
+              'file_number',
+              'first_name',
+              'last_name',
+              'mobile',
+              'gender',
+              'age',
+            ],
+          }),
+          this.userModel.findOne({
+            where: { id: consultation.doctor_id },
+            attributes: ['id', 'first_name', 'last_name', 'role'],
+          }),
+          this.branchModel.findOne({
+            where: { id: consultation.branch_id },
+            attributes: ['id', 'name', 'city', 'color_code'],
+          }),
+          this.dentalChartEntryModel.findAll({
+            where: { consultation_id: id },
+            order: [['created_at', 'ASC']],
+            attributes: [
+              'id',
+              'tooth_number',
+              'condition',
+              'notes',
+              'color',
+              'created_at',
+            ],
+          }),
+          this.consultationDocModel.findAll({
+            where: { consultation_id: id },
+            order: [['created_at', 'ASC']],
+            attributes: [
+              'id',
+              'file_url',
+              'file_name',
+              'file_type',
+              'created_at',
+            ],
+          }),
+        ]);
 
       return {
         id: consultation.id,

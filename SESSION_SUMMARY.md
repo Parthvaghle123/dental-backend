@@ -416,3 +416,13 @@ CHANGED: src/modules/doctor/dto/create-doctor-schedule.dto.ts, update-doctor-sch
 CHANGED: src/modules/auth/auth.service.ts → Reworked the Owner as Doctor invite flow. It now legitimately generates an `invite_token`, actually emails the owner with the invite link, allows the frontend `GET /invite/:token` to bypass the `PENDING` check for owners, and allows `POST /accept-invite` to skip the OTP step entirely, immediately marking the setup as complete!
 CHANGED: src/modules/staff/staff.service.ts → Updated `getStaffList` so that if no `role` filter is provided (i.e. fetching the main all-staff list), it will now include the Owner if they have a `DoctorProfile`. Their role is also overridden to `DOCTOR` in the API response so the frontend UI correctly badges them and allows doctor-specific actions on them from the list.
 NEXT: Wait for next module or instructions from user.
+
+CHANGED: src/config/database.config.ts → Kept 2 warm DB connections (0 on Vercel), raised idle to 5 minutes and enabled keepAlive to avoid ~900ms reconnects.
+CHANGED: src/modules/treatment/treatment.service.ts → Removed per-phase and per-plan queries and parallelised plan detail lookups.
+CHANGED: src/modules/prescription/prescription.service.ts → Batched prescription list lookups; create now builds its response after commit.
+CHANGED: src/modules/consultation/consultation.service.ts, src/modules/patient/patient.service.ts → Parallelised record detail lookups.
+CHANGED: src/modules/prescription/prescription.service.ts → Scoped prescription list and get-by-id to the user's organization via the patient, closing a cross-clinic data leak.
+CHANGED: src/modules/patient/patient.service.ts → Replaced `any` with real types and applied Prettier; no behaviour change.
+ADDED: src/common/interfaces/request-user.interface.ts → Type for the logged-in user passed to services.
+CHANGED: tsconfig.json → Removed deprecated and unused `baseUrl`.
+NEXT: getPatients puts the branch_id query value into raw SQL unescaped (SQL injection risk).

@@ -259,92 +259,75 @@ export class TreatmentService {
           StatusCode.NOT_FOUND,
         );
 
-      const patient = await this.patientModel.findOne({
-        where: { id: plan.patient_id },
-        attributes: [
-          'id',
-          'file_number',
-          'first_name',
-          'last_name',
-          'mobile',
-          'age',
-        ],
-      });
+      const [patient, branch, created_by, consultation, phasesData, invoices] =
+        await Promise.all([
+          this.patientModel.findOne({
+            where: { id: plan.patient_id },
+            attributes: [
+              'id',
+              'file_number',
+              'first_name',
+              'last_name',
+              'mobile',
+              'age',
+            ],
+          }),
+          this.branchModel.findOne({
+            where: { id: plan.branch_id },
+            attributes: ['id', 'name', 'city', 'color_code'],
+          }),
+          this.userModel.findOne({
+            where: { id: plan.created_by },
+            attributes: ['id', 'first_name', 'last_name', 'role'],
+          }),
+          plan.consultation_id
+            ? this.consultationModel.findOne({
+                where: { id: plan.consultation_id },
+                include: [
+                  {
+                    model: this.userModel,
+                    as: 'doctor',
+                    attributes: ['id', 'first_name', 'last_name', 'role'],
+                  },
+                ],
+              })
+            : null,
+          this.phaseModel.findAll({
+            where: { treatment_plan_id: id },
+            order: [['phase_number', 'ASC']],
+            include: [
+              { model: this.procedureModel, attributes: ['id', 'name'] },
+              {
+                model: this.userModel,
+                attributes: ['id', 'first_name', 'last_name'],
+              },
+            ],
+          }),
+          this.invoiceModel.findAll({
+            where: { treatment_plan_id: id },
+          }),
+        ]);
 
-      const branch = await this.branchModel.findOne({
-        where: { id: plan.branch_id },
-        attributes: ['id', 'name', 'city', 'color_code'],
-      });
+      const consultation_doctor = consultation?.doctor || null;
 
-      const created_by = await this.userModel.findOne({
-        where: { id: plan.created_by },
-        attributes: ['id', 'first_name', 'last_name', 'role'],
-      });
-
-      let consultation_doctor: any = null;
-      if (plan.consultation_id) {
-        const consultation = await this.consultationModel.findOne({
-          where: { id: plan.consultation_id },
-          include: [
-            {
-              model: this.userModel,
-              as: 'doctor',
-              attributes: ['id', 'first_name', 'last_name', 'role'],
-            },
-          ],
-        });
-        if (consultation && consultation.doctor) {
-          consultation_doctor = consultation.doctor;
-        }
-      }
-
-      const phasesData = await this.phaseModel.findAll({
-        where: { treatment_plan_id: id },
-        order: [['phase_number', 'ASC']],
-      });
-
-      const phases: any[] = [];
-      for (const p of phasesData) {
-        let procedure_name: string | null = null;
-        if (p.procedure_id) {
-          const proc = await this.procedureModel.findOne({
-            where: { id: p.procedure_id },
-          });
-          if (proc) procedure_name = proc.name;
-        }
-
-        let completed_by_user: any = null;
-        if (p.completed_by) {
-          const cuser = await this.userModel.findOne({
-            where: { id: p.completed_by },
-            attributes: ['id', 'first_name', 'last_name'],
-          });
-          if (cuser) completed_by_user = cuser;
-        }
-
-        phases.push({
-          id: p.id,
-          phase_number: p.phase_number,
-          title: p.title,
-          procedure_id: p.procedure_id,
-          procedure_name,
-          tooth_numbers: p.tooth_numbers,
-          quantity: p.quantity,
-          cost: p.cost,
-          discount: p.discount,
-          doctor_notes: p.doctor_notes,
-          status: p.status,
-          appointment_id: p.appointment_id,
-          completed_at: p.completed_at,
-          completed_by: completed_by_user,
-          created_at: p.created_at,
-          updated_at: p.updated_at,
-        });
-      }
-
-      const invoices = await this.invoiceModel.findAll({
-        where: { treatment_plan_id: id },
-      });
+      const phases = phasesData.map((p) => ({
+        id: p.id,
+        phase_number: p.phase_number,
+        title: p.title,
+        procedure_id: p.procedure_id,
+        procedure_name: p.procedure?.name ?? null,
+        tooth_numbers: p.tooth_numbers,
+        quantity: p.quantity,
+        cost: p.cost,
+        discount: p.discount,
+        doctor_notes: p.doctor_notes,
+        status: p.status,
+        appointment_id: p.appointment_id,
+        completed_at: p.completed_at,
+        completed_by: p.completed_by_relation || null,
+        created_at: p.created_at,
+        updated_at: p.updated_at,
+      }));
 
       let paid_so_far = 0;
       let total_billed = 0;
@@ -760,47 +743,55 @@ export class TreatmentService {
         ],
       });
 
-      const items = await Promise.all(
-        rows.map(async (row: any) => {
-          const phasesData = await this.phaseModel.findAll({
-            where: { treatment_plan_id: row.id },
+      const allPhases = rows.length
+        ? await this.phaseModel.findAll({
+            where: { treatment_plan_id: rows.map((row) => row.id) },
             order: [['phase_number', 'ASC']],
-          });
-          const total_phases = phasesData.length;
-          const completed_phases = phasesData.filter(
-            (p) => p.status === TreatmentPlanPhaseStatus.COMPLETED,
-          ).length;
+          })
+        : [];
+      const phasesByPlan = new Map<string, TreatmentPlanPhase[]>();
+      for (const phase of allPhases) {
+        const group = phasesByPlan.get(phase.treatment_plan_id);
+        if (group) group.push(phase);
+        else phasesByPlan.set(phase.treatment_plan_id, [phase]);
+      }
 
-          const percentage =
-            total_phases === 0
-              ? 0
-              : Math.round((completed_phases / total_phases) * 100);
+      const items = rows.map((row) => {
+        const phasesData = phasesByPlan.get(row.id) ?? [];
+        const total_phases = phasesData.length;
+        const completed_phases = phasesData.filter(
+          (p) => p.status === TreatmentPlanPhaseStatus.COMPLETED,
+        ).length;
 
-          return {
-            id: row.id,
-            title: row.title,
-            total_cost: row.total_cost,
-            discount: row.discount,
-            final_cost: row.final_cost,
-            status: row.status,
-            notes: row.notes,
-            patient: row.patient,
-            branch: row.branch,
-            progress: {
-              total_phases,
-              completed_phases,
-              percentage,
-            },
-            phases: phasesData.map((p) => ({
-              id: p.id,
-              phase_number: p.phase_number,
-              title: p.title,
-              status: p.status,
-            })),
-            created_at: row.created_at,
-          };
-        }),
-      );
+        const percentage =
+          total_phases === 0
+            ? 0
+            : Math.round((completed_phases / total_phases) * 100);
+
+        return {
+          id: row.id,
+          title: row.title,
+          total_cost: row.total_cost,
+          discount: row.discount,
+          final_cost: row.final_cost,
+          status: row.status,
+          notes: row.notes,
+          patient: row.patient,
+          branch: row.branch,
+          progress: {
+            total_phases,
+            completed_phases,
+            percentage,
+          },
+          phases: phasesData.map((p) => ({
+            id: p.id,
+            phase_number: p.phase_number,
+            title: p.title,
+            status: p.status,
+          })),
+          created_at: row.created_at,
+        };
+      });
 
       return {
         items,

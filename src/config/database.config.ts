@@ -16,11 +16,13 @@ export const getDatabaseConfig = (
       ssl: {
         rejectUnauthorized: false,
       },
+      keepAlive: true,
     },
     pool: {
       max: 5,
-      min: 0,
-      idle: 10000,
+      // Reconnecting costs ~900ms, so keep warm connections except on serverless
+      min: process.env.VERCEL ? 0 : 2,
+      idle: 300000,
       acquire: 30000,
       evict: 0,
     },

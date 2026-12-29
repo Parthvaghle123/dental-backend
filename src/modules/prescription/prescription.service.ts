@@ -15,6 +15,8 @@ import { Patient } from '../patient/entities/patient.model';
 import { User } from '../auth/entities/user.model';
 import { DoctorProfile } from '../doctor/entities/doctor-profile.model';
 import { Branch } from '../organization/entities/branch.model';
+import { TreatmentPlan } from '../treatment/entities/treatment-plan.model';
+import { TreatmentPlanPhase } from '../treatment/entities/treatment-plan-phase.model';
 import { MedicineMaster } from './entities/medicine-master.model';
 import { CreatePrescriptionDto } from './dto/create-prescription.dto';
 import { UpdatePrescriptionDto } from './dto/update-prescription.dto';
@@ -38,77 +40,140 @@ export class PrescriptionService {
     private sequelize: Sequelize,
   ) {}
 
-  private async buildPrescriptionResponse(
-    prescription: Prescription,
-    transaction?: any,
-  ) {
-    let consultation: any = null;
-    let branchId: any = null;
-    let consultationDate: any = null;
+  private async buildPrescriptionResponse(prescription: Prescription) {
+    const [response] = await this.buildPrescriptionResponses([prescription]);
+    return response;
+  }
 
-    if (prescription.consultation_id) {
-      consultation = await this.consultationModel.findByPk(
-        prescription.consultation_id,
-        { transaction },
-      );
-      branchId = consultation?.branch_id;
-      consultationDate =
-        consultation?.consultation_date || consultation?.created_at;
-    } else if (prescription.treatment_plan_phase_id) {
-      const TPPhase = this.sequelize.models.TreatmentPlanPhase;
-      const TP = this.sequelize.models.TreatmentPlan;
-      const phase: any = await TPPhase.findByPk(
-        prescription.treatment_plan_phase_id,
-        {
-          include: [{ model: TP, as: 'treatment_plan' }],
-          transaction,
-        },
-      );
-      branchId = phase?.treatment_plan?.branch_id;
-      consultationDate = prescription.created_at;
+  private async buildPrescriptionResponses(prescriptions: Prescription[]) {
+    if (prescriptions.length === 0) return [];
+
+    const uniqueIds = (ids: (string | null | undefined)[]) => [
+      ...new Set(ids.filter((id): id is string => Boolean(id))),
+    ];
+    const byId = <T extends { id: string }>(rows: T[]) =>
+      new Map(rows.map((row) => [row.id, row]));
+
+    const consultationIds = uniqueIds(
+      prescriptions.map((p) => p.consultation_id),
+    );
+    const phaseIds = uniqueIds(
+      prescriptions.map((p) => p.treatment_plan_phase_id),
+    );
+
+    const [consultationRows, phaseRows] = await Promise.all([
+      consultationIds.length
+        ? this.consultationModel.findAll({
+            where: { id: consultationIds },
+          })
+        : [],
+      phaseIds.length
+        ? (
+            this.sequelize.models
+              .TreatmentPlanPhase as typeof TreatmentPlanPhase
+          ).findAll({
+            where: { id: phaseIds },
+            include: [
+              {
+                model: this.sequelize.models
+                  .TreatmentPlan as typeof TreatmentPlan,
+                as: 'treatment_plan',
+              },
+            ],
+          })
+        : [],
+    ]);
+    const consultations = byId(consultationRows);
+    const phases = byId(phaseRows);
+
+    const planConsultationIds = uniqueIds(
+      phaseRows.map((phase) => phase.treatment_plan?.consultation_id),
+    ).filter((id) => !consultations.has(id));
+    if (planConsultationIds.length) {
+      const rows = await this.consultationModel.findAll({
+        where: { id: planConsultationIds },
+      });
+      rows.forEach((row) => consultations.set(row.id, row));
     }
 
-    const patient = await this.patientModel.findByPk(prescription.patient_id, {
-      transaction,
-    });
-    let displayDoctorId = prescription.doctor_id;
-    if (prescription.consultation_id && consultation) {
-      displayDoctorId = consultation.doctor_id;
-    } else if (prescription.treatment_plan_phase_id) {
-      const TPPhase = this.sequelize.models.TreatmentPlanPhase;
-      const TP = this.sequelize.models.TreatmentPlan;
-      const phase: any = await TPPhase.findByPk(
+    const contexts = prescriptions.map((prescription) => {
+      const consultation = consultations.get(prescription.consultation_id);
+      const plan = phases.get(
         prescription.treatment_plan_phase_id,
-        {
-          include: [{ model: TP, as: 'treatment_plan' }],
-          transaction,
-        },
-      );
-      if (phase?.treatment_plan?.consultation_id) {
-        const tpCons = await this.consultationModel.findByPk(
-          phase.treatment_plan.consultation_id,
-          { transaction },
-        );
-        if (tpCons) {
-          displayDoctorId = tpCons.doctor_id;
-        }
+      )?.treatment_plan;
+
+      if (prescription.consultation_id) {
+        const doctorSource =
+          consultation ?? consultations.get(plan?.consultation_id ?? '');
+        return {
+          prescription,
+          branchId: consultation?.branch_id,
+          consultationDate:
+            consultation?.consultation_date || consultation?.created_at,
+          doctorId: doctorSource?.doctor_id ?? prescription.doctor_id,
+        };
       }
-    }
 
-    const doctor = await this.userModel.findByPk(displayDoctorId, {
-      transaction,
-    });
-    const doctorProfile = await this.doctorProfileModel.findOne({
-      where: { user_id: displayDoctorId },
-      transaction,
-    });
-    const branch = await this.branchModel.findByPk(branchId, { transaction });
-    const medicines = await this.prescriptionMedicineModel.findAll({
-      where: { prescription_id: prescription.id },
-      order: [['sort_order', 'ASC']],
-      transaction,
+      return {
+        prescription,
+        branchId: plan?.branch_id,
+        consultationDate: prescription.treatment_plan_phase_id
+          ? prescription.created_at
+          : null,
+        doctorId:
+          consultations.get(plan?.consultation_id ?? '')?.doctor_id ??
+          prescription.doctor_id,
+      };
     });
 
+    const doctorIds = uniqueIds(contexts.map((c) => c.doctorId));
+    const branchIds = uniqueIds(contexts.map((c) => c.branchId));
+
+    const [patientRows, doctorRows, profileRows, branchRows, medicineRows] =
+      await Promise.all([
+        this.patientModel.findAll({
+          where: { id: uniqueIds(prescriptions.map((p) => p.patient_id)) },
+        }),
+        this.userModel.findAll({ where: { id: doctorIds } }),
+        this.doctorProfileModel.findAll({
+          where: { user_id: doctorIds },
+        }),
+        branchIds.length
+          ? this.branchModel.findAll({ where: { id: branchIds } })
+          : [],
+        this.prescriptionMedicineModel.findAll({
+          where: { prescription_id: prescriptions.map((p) => p.id) },
+          order: [['sort_order', 'ASC']],
+        }),
+      ]);
+    const patients = byId(patientRows);
+    const doctors = byId(doctorRows);
+    const branches = byId(branchRows);
+    const profiles = new Map(profileRows.map((row) => [row.user_id, row]));
+
+    return contexts.map(
+      ({ prescription, branchId, consultationDate, doctorId }) =>
+        this.formatPrescription(
+          prescription,
+          consultationDate,
+          patients.get(prescription.patient_id),
+          doctors.get(doctorId),
+          profiles.get(doctorId),
+          branches.get(branchId ?? ''),
+          medicineRows.filter((m) => m.prescription_id === prescription.id),
+        ),
+    );
+  }
+
+  private formatPrescription(
+    prescription: Prescription,
+    consultationDate: Date | string | null | undefined,
+    patient: Patient | undefined,
+    doctor: User | undefined,
+    doctorProfile: DoctorProfile | undefined,
+    branch: Branch | undefined,
+    medicines: PrescriptionMedicine[],
+  ) {
     return {
       id: prescription.id,
       advice: prescription.advice || null,
@@ -245,8 +310,8 @@ export class PrescriptionService {
         }
       }
 
-      return await this.sequelize.transaction(async (t) => {
-        const prescription = await this.prescriptionModel.create(
+      const prescription = await this.sequelize.transaction(async (t) => {
+        const created = await this.prescriptionModel.create(
           {
             consultation_id: dto.consultation_id || null,
             treatment_plan_phase_id: dto.treatment_plan_phase_id || null,
@@ -258,7 +323,7 @@ export class PrescriptionService {
         );
 
         const medicinesToInsert = dto.medicines.map((med, index) => ({
-          prescription_id: prescription.id,
+          prescription_id: created.id,
           medicine_name: med.medicine_name,
           dosage: med.dosage,
           quantity: med.quantity,
@@ -288,8 +353,10 @@ export class PrescriptionService {
           }
         }
 
-        return await this.buildPrescriptionResponse(prescription, t);
+        return created;
       });
+
+      return await this.buildPrescriptionResponse(prescription);
     } catch (error) {
       this.logger.error(
         `Create Prescription Error: ${error.message}`,
@@ -473,7 +540,17 @@ export class PrescriptionService {
 
   async getPrescriptionById(id: string, user: any) {
     try {
-      const prescription = await this.prescriptionModel.findByPk(id);
+      const prescription = await this.prescriptionModel.findOne({
+        where: { id },
+        include: [
+          {
+            model: this.patientModel,
+            attributes: [],
+            where: { organization_id: user.org_id },
+            required: true,
+          },
+        ],
+      });
       if (!prescription) {
         throw new NotFoundException('Prescription not found.');
       }
@@ -581,24 +658,24 @@ export class PrescriptionService {
         whereClause.treatment_plan_phase_id = filters.treatment_plan_phase_id;
       }
 
-      // Security check: Only return prescriptions for patients in the same organization
-      // We can join with Patient or Consultation to ensure they belong to the org,
-      // but simpler is to rely on doctor_id or branch_ids for Role.DOCTOR/RECEPTIONIST
       if (user.role === 'DOCTOR') {
         whereClause.doctor_id = user.sub;
       }
 
       const prescriptions = await this.prescriptionModel.findAll({
         where: whereClause,
+        include: [
+          {
+            model: this.patientModel,
+            attributes: [],
+            where: { organization_id: user.org_id },
+            required: true,
+          },
+        ],
         order: [['created_at', 'DESC']],
       });
 
-      const results: any[] = [];
-      for (const p of prescriptions) {
-        results.push(await this.buildPrescriptionResponse(p));
-      }
-
-      return results;
+      return await this.buildPrescriptionResponses(prescriptions);
     } catch (error) {
       this.logger.error(
         `Get Prescriptions Error: ${error.message}`,
